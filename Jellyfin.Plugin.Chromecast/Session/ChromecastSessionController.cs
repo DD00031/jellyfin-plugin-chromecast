@@ -16,6 +16,7 @@ using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
 using Sharpcaster;
@@ -139,6 +140,12 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
     /// <summary>Lets one PlayNow reach the receiver at a time; see <see cref="PlayRequestGate{TRequest}"/>.</summary>
     private readonly PlayRequestGate<PlayRequest> _playGate = new(TimeSpan.FromSeconds(15));
+
+    // Track carry-over between queued items (see TrackCarryOver / OnTracksReported).
+    private readonly object _tracksLock = new();
+    private TrackState _tracks;
+    private TrackState? _carryFrom;
+    private Guid _explicitStartItemId;
 
     private DateTime _lastNotification;
 
@@ -669,7 +676,16 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         return playingLocally || RemoteControlListener.WasJustPlayedLocally(command.ControllingUserId, itemId);
     }
 
-    private void ForgetPlayRequests() => _playGate.Clear();
+    private void ForgetPlayRequests()
+    {
+        _playGate.Clear();
+        lock (_tracksLock)
+        {
+            _tracks = default;
+            _carryFrom = null;
+            _explicitStartItemId = Guid.Empty;
+        }
+    }
 
     private async Task<bool> SendPlayNowAsync(PlayRequest command, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
     {
@@ -707,6 +723,16 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         var options = BuildPlayNowOptions(items, command);
+
+        // The tracks of this item are the caller's choice (or the server's default), not
+        // something to carry over from whatever played before.
+        lock (_tracksLock)
+        {
+            _tracks = default;
+            _carryFrom = null;
+            _explicitStartItemId = items[GetStartIndex(command, items.Count)].Id;
+        }
+
         await _connectSdkChannel.SendCommandAsync("PlayNow", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, options, transportId).ConfigureAwait(false);
         _showingDetails = false;
         _ignoreNextStop = IsTransferFromLocalPlayer(command, items);
@@ -1587,6 +1613,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return Task.CompletedTask;
         }
 
+        OnTracksReported(info);
+
         return _sessionManager.OnPlaybackStart(new PlaybackStartInfo
         {
             ItemId = info.ItemId,
@@ -1607,6 +1635,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return Task.CompletedTask;
         }
 
+        OnTracksReported(info);
         info.SessionId = _session.Id;
         return _sessionManager.OnPlaybackProgress(info);
     }
@@ -1627,6 +1656,117 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             PlaySessionId = info.PlaySessionId,
             PositionTicks = info.PositionTicks
         });
+    }
+
+    /// <summary>
+    /// Follows which audio/subtitle tracks the receiver uses, and when it moves on to another
+    /// item by itself (end of an episode, NextTrack/PreviousTrack) - not because of a PlayNow -
+    /// selects the tracks matching the previous item's. The receiver starts queued items with no
+    /// track choice, so without this the server's default (e.g. a forced subtitle track listed
+    /// first) replaced the track the user had picked, on every next episode.
+    /// </summary>
+    private void OnTracksReported(PlaybackProgressInfo info)
+    {
+        if (info.ItemId == Guid.Empty)
+        {
+            return;
+        }
+
+        TrackState? carry = null;
+        var current = new TrackState(info.ItemId, info.MediaSourceId, info.AudioStreamIndex, info.SubtitleStreamIndex);
+        lock (_tracksLock)
+        {
+            if (info.ItemId != _tracks.ItemId)
+            {
+                if (info.ItemId == _explicitStartItemId)
+                {
+                    _explicitStartItemId = Guid.Empty;
+                    _carryFrom = null;
+                }
+                else if (_tracks.ItemId != Guid.Empty)
+                {
+                    _carryFrom = _tracks;
+                }
+
+                _tracks = current;
+            }
+            else
+            {
+                // When an item ends the receiver clears its track state and still sends a last
+                // report for it without indices; that must not erase the user's choice.
+                _tracks = _tracks with
+                {
+                    MediaSourceId = info.MediaSourceId ?? _tracks.MediaSourceId,
+                    Audio = info.AudioStreamIndex ?? _tracks.Audio,
+                    Subtitle = info.SubtitleStreamIndex ?? _tracks.Subtitle
+                };
+            }
+
+            // Wait for a report that says which tracks the receiver actually picked.
+            if (_carryFrom is { } from && info.AudioStreamIndex is not null)
+            {
+                carry = from;
+                _carryFrom = null;
+            }
+        }
+
+        if (carry is { } previous)
+        {
+            _ = CarryTracksOverAsync(previous, current);
+        }
+    }
+
+    private async Task CarryTracksOverAsync(TrackState previous, TrackState next)
+    {
+        try
+        {
+            var previousStreams = GetMediaStreams(previous.ItemId, previous.MediaSourceId);
+            var nextStreams = GetMediaStreams(next.ItemId, next.MediaSourceId);
+            if (previousStreams.Count == 0 || nextStreams.Count == 0)
+            {
+                return;
+            }
+
+            var subtitle = TrackCarryOver.PickSubtitle(previous.Subtitle, previousStreams, nextStreams);
+            var audio = TrackCarryOver.PickAudio(previous.Audio, previousStreams, nextStreams);
+
+            // Subtitle first: an audio change reloads the stream and takes the receiver's current
+            // subtitle choice along, so the reverse order could reload with the old subtitle.
+            var changed = false;
+            if (subtitle is { } subtitleIndex && subtitleIndex != (next.Subtitle ?? -1))
+            {
+                _logger.LogInformation("Keeping the subtitle track from the previous item on {Name} (track {Index})", _receiver.Name, subtitleIndex);
+                await SendReceiverCommandAsync("SetSubtitleStreamIndex", new SetIndexOptions { Index = subtitleIndex }).ConfigureAwait(false);
+                changed = true;
+            }
+
+            if (audio is { } audioIndex && audioIndex != next.Audio)
+            {
+                if (changed)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false);
+                }
+
+                _logger.LogInformation("Keeping the audio track from the previous item on {Name} (track {Index})", _receiver.Name, audioIndex);
+                await SendReceiverCommandAsync("SetAudioStreamIndex", new SetIndexOptions { Index = audioIndex }).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not keep the previous item's tracks on Chromecast {Name}", _receiver.Name);
+        }
+    }
+
+    private IReadOnlyList<MediaStream> GetMediaStreams(Guid itemId, string? mediaSourceId)
+    {
+        var sources = _libraryManager.GetItemById(itemId)?.GetMediaSources(false);
+        if (sources is null || sources.Count == 0)
+        {
+            return [];
+        }
+
+        var source = sources.FirstOrDefault(s => string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase)) ?? sources[0];
+        return source.MediaStreams ?? [];
     }
 
     private PlaybackProgressInfo? DeserializeProgress(JsonElement? data)
@@ -1716,3 +1856,6 @@ internal sealed class FlexibleGuidConverter : JsonConverter<Guid>
         writer.WriteStringValue(value.ToString());
     }
 }
+
+/// <summary>The audio/subtitle tracks the receiver reported for an item.</summary>
+internal readonly record struct TrackState(Guid ItemId, string? MediaSourceId, int? Audio, int? Subtitle);

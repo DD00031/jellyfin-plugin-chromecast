@@ -928,6 +928,40 @@ Environment notes: this Mac now has only the .NET 11 runtime, so local test runs
 A VPN on the Mac (default route via `utun`) again made discovery find nothing.
 **Test as a non-admin too** - the test server has a non-admin user `test` for that.
 
+### RESOLVED (2026-12-10, 0.1.7.1): the next episode switched back to the first subtitle track
+
+Reported: a show with a forced and a full subtitle track (forced first); the user picked the
+full one, and every next episode started with the forced one. Receiver source
+(`playbackManager.ts` `playNextItem`/`playPreviousItem`): moving on in its own queue (end of an
+item, NextTrack, PreviousTrack) calls `playItem({ items: [] })`, i.e. PlaybackInfo **without any
+track choice**, so the server's default applies (here the forced track, flagged default). The
+plugin cannot pass options for queued items. jellyfin-web's own player carries the previous
+item's tracks over ("set audio and subtitle tracks based on previous item").
+
+Fix: `ChromecastSessionController.OnTracksReported` follows the audio/subtitle indices in the
+receiver's progress reports; when the reported item changes *without* a PlayNow for it
+(`_explicitStartItemId`), `TrackCarryOver` (pure, unit-tested) picks the matching tracks in the
+new item from the previous item's (language must match; then forced, hearing impaired, title,
+codec, position) and the plugin sends `SetSubtitleStreamIndex`, then `SetAudioStreamIndex`
+(an audio change reloads the stream and takes the current subtitle along, hence that order) if
+they differ from what the receiver picked. Subtitles off (-1) stay off. Streams come from the
+library item's media source (`GetMediaSources(false)`).
+
+Found while testing: when an item ends the receiver clears its track state and still sends a
+last report for that item without indices - so null indices never overwrite known ones.
+For text subtitles the receiver loads every External track as a side-loaded VTT at load
+time, so the switch is instant (no stream reload); it shows within ~1-2 s of the episode start.
+
+Verified on the 12.4 test server with a purpose-made "Subtitle Test Show (2026)" (library "Test
+Shows", `~/Movies/JellyfinShows`, three 40 s episodes, track 2 "English (Forced)" default+forced,
+track 3 "English (Full)"): NextTrack and a natural episode end both moved from forced (2) to full
+(3) within a second; an explicit PlayNow with track 2 kept 2. Note when testing: Jellyfin
+remembers the last subtitle per item ("Remember subtitle selections"), so a replayed episode can
+start on the right track by itself - use an episode that was never played. Also note: the test
+server auto-installs new releases (scheduled "Update Plugins" task), which renames the plugin
+folder to `Chromecast_<new version>` - copy test builds into whatever `plugins/Chromecast_*`
+folder exists, and check the "Loaded plugin" log line.
+
 ### Investigated, fixed by server config (not this plugin): subtitles drift after seeking
 
 Reported: subtitles are in sync when playback just runs, but lag after seeking. Reproduced
@@ -962,10 +996,10 @@ the unstable default.
 
 ### Still open
 
-- **Stable receiver can't load external subtitle files** until upstream tags a release containing
-  jellyfin-chromecast `6be49ae` (latest tag checked 2026-10-09: v1.3.1, without it).
-  `UseUnstableReceiver` therefore defaults to **true** (a saved `false` from an older install is
-  kept). Once upstream tags that fix, consider switching the default back to stable.
+- **Stable receiver can't load external subtitle files** in v1.3.1 (fixed upstream in
+  jellyfin-chromecast `6be49ae`). Upstream has since tagged **v1.3.2, which contains `6be49ae`**
+  (checked 2026-12-10). Once the stable app id is confirmed to serve v1.3.2, consider switching
+  the `UseUnstableReceiver` default back to stable (and re-check its H.264 profile issue below).
 - **Still to be confirmed by the user on real use**: an unplugged Chromecast leaving the menu
   within about a minute and the first connect after it restarts; the transfer-then-close-player
   case in the iOS app; the wrong-guess correction with two Chromecasts in use. Jellyfin 12.1 is
