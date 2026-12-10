@@ -15,7 +15,7 @@ public class PluginConfiguration : BasePluginConfiguration
         DiscoveryIntervalSeconds = 30;
         DeviceStaleAfterSeconds = 120;
         DeviceNamePrefix = string.Empty;
-        UseUnstableReceiver = true;
+        UseUnstableReceiver = false;
         OpenReceiverOnConnect = true;
         SkipSpeedTest = false;
         StreamingBitrateMbps = 20;
@@ -43,10 +43,11 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>
     /// Gets or sets a value indicating whether to launch the "unstable" build of Jellyfin's cast
-    /// receiver (app ID 6F511C87) instead of the "stable" build (F007D354). Defaults to true because
-    /// the stable build can't load external subtitle files until upstream tags a release with
-    /// jellyfin-chromecast 6be49ae (see CLAUDE.md). Matches the same choice available to Chrome
-    /// users under Settings &gt; Playback &gt; Google Cast version.
+    /// receiver (app ID 6F511C87, built from every upstream commit) instead of the "stable" build
+    /// (F007D354, built from release tags). Defaults to false since stable v1.3.2 has the external
+    /// subtitle fix that made unstable the default in 0.1.3.0-0.1.7.1 (see CLAUDE.md); a saved
+    /// value is kept. Matches the same choice available to Chrome users under Settings &gt;
+    /// Playback &gt; Google Cast version.
     /// </summary>
     public bool UseUnstableReceiver { get; set; }
 

@@ -804,7 +804,7 @@ All verified on the 12.2.0 test server against Eettafel TV.
   the token and the receiver. `/Sessions` now shows the plugin's menu entry (no user) plus one
   session for the casting user.
 - **Upstream receiver**: latest tag is still v1.3.1 (2026-09-20), which lacks the external
-  subtitle fix `6be49ae`, so `UseUnstableReceiver` stays on by default.
+  subtitle fix `6be49ae`, so `UseUnstableReceiver` stays on by default (until 0.1.7.2, see "Still open").
 
 ### RESOLVED (2026-10-09, after 0.1.5.0): stale "online" state, lost first connect, details screen, transfer
 
@@ -992,7 +992,7 @@ Side finding: the **stable** receiver's device profile lists H.264 as five separ
 entries each requiring one `VideoProfile` ("high 10", "high", "main", ...). Jellyfin applies every
 matching codec profile, so every H.264 file fails with `VideoProfileNotSupported` and is fully
 transcoded. The unstable receiver direct-streams H.264 (seen with Caminandes) - another reason for
-the unstable default.
+the unstable default (stable v1.3.2 no longer has this problem).
 
 ### Still open
 
@@ -1002,8 +1002,9 @@ the unstable default.
   `UseUnstableReceiver=false` on the 12.4 test server: the receiver session reported
   ApplicationVersion 1.3.2, the external `.srt` was fetched as `Stream.vtt` (200), and the H.264
   Caminandes direct-streamed (the old five-H.264-CodecProfiles full-transcode problem is gone).
-  Not yet decided: whether to make stable the default again (only affects new installs; saved
-  settings are kept).
+  So **0.1.7.2 made stable the default again** (`UseUnstableReceiver = false`; only affects new
+  installs - a saved `true` is kept, and the settings page/README tell existing users they can
+  turn it off).
 - **Still to be confirmed by the user on real use**: an unplugged Chromecast leaving the menu
   within about a minute and the first connect after it restarts; the transfer-then-close-player
   case in the iOS app; the wrong-guess correction with two Chromecasts in use. Jellyfin 12.1 is
