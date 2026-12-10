@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.7.1",
+        "changelog": "When a show moves on to the next episode on the Chromecast (by itself or with the next/previous buttons), it now keeps the subtitle and audio track you chose instead of switching back to the default track, for example a forced subtitle track that is listed first.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.7.1/Jellyfin.Plugin.Chromecast_0.1.7.1.zip",
+        "checksum": "c45277ce48fdde5fe7ab9fe14e8d5be2",
+        "timestamp": "2026-12-10T21:03:49.0000000Z"
+      },
+      {
         "version": "0.1.7.0",
         "changelog": "Fixes casting for users who are not administrators: the app no longer disconnects from the Chromecast right after you start a cast, the remote-control bar stays, and you can reconnect while something is playing without restarting the server. Also fixes a rare double start of Jellyfin on the TV when pressing Play right after connecting. Works on Jellyfin 12.0 through 12.4.",
         "targetAbi": "12.0.0.0",
