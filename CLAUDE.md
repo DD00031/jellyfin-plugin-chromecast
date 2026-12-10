@@ -16,7 +16,7 @@ Google's Cast Sender SDK) doesn't solve their actual problem.
 Secondary requirement: content that a Chromecast can't decode - specifically H.265/HEVC, which the
 user confirmed 3rd-gen Chromecast hardware chokes on - must get transcoded automatically.
 
-Target: **Jellyfin 12.x** (12.0 was released September 2026; built against 12.0.0, tested through 12.2). Not maintaining 10.x/11.x compatibility;
+Target: **Jellyfin 12.x** (12.0 was released September 2026; built against 12.0.0, tested through 12.4). Not maintaining 10.x/11.x compatibility;
 12.0's plugin ABI is a breaking change from 10.11.x anyway (EF Core rewrite, .NET 10, `Jellyfin.Api`
 namespace reorg), so there's no realistic way to support both from one build.
 
@@ -876,6 +876,57 @@ confirmed working) plus four problems:
   for a receiver instance that never received a value (i.e. after the receiver is next closed).
 - The settings page explains both, and the discovery interval now says to raise it if the server
   or network feels slower.
+
+### RESOLVED (2026-12-10, 0.1.7.0): non-admin users were disconnected the moment they cast
+
+Reported from the macOS app with a non-admin account: after casting, no remote bar appeared and
+the app dropped its connection to the Chromecast while playback went on; reconnecting failed
+until the server was restarted; nothing in the logs. **Every earlier test used the admin
+account**, so this had never worked for non-admins - it was not a regression (the server filter
+below is the same in 12.0 through 12.4).
+
+Cause (server source, `Jellyfin.Api/WebSocketListeners/SessionInfoWebSocketListener.cs`): the
+live `Sessions` WebSocket feed a client subscribes to while connected to a remote player only
+contains, for a non-admin, sessions where `UserId == user || ContainsUser(user)`. The plugin's
+Chromecast sessions have no user. jellyfin-web's session player switches back to the local
+player as soon as an update arrives without its target. The feed only sends on events
+(`BasePeriodicWebSocketListener.Start` sends nothing by itself), so connecting looked fine until
+the first event - playback start right after casting, or within a second when reconnecting while
+something plays. A server restart "helped" only because nothing was playing any more. The REST
+`GET /Sessions?ControllableByUserId=` (the cast menu) is a different filter
+(`UserId.IsEmpty() || ContainsUser`), which is why the Chromecasts were listed at all.
+
+Fix: the casting user is added to the Chromecast session's **AdditionalUsers**
+(`ISessionManager.AddAdditionalUser`, via `ChromecastSessionController.AddViewer`) - on every
+command from that user, and for non-admins already on their `SessionsStart` (to every
+Chromecast, since the target is unknown; non-admins can't open the dashboard, so their
+`SessionsStart` is always a remote-player connect). Removed again on a confirmed disconnect
+(`RemoveViewer`). The session's primary `UserId` stays empty, so it still shows in everyone's
+cast menu, and `SessionManager.GetUsers` returns no users for a session without a primary user,
+so additional users get **no watch history** from the plugin's playback reports (verified: one
+cast = PlayCount +1, from the receiver's own session). Side effect handled: an additional user's
+session also receives that user's general messages (e.g. `UserDataChanged`), so only
+Play/Playstate/GeneralCommand count as activity now.
+
+Also fixed in the same round:
+- Receiver commands for queue/playstate/track changes were sent with `_session.UserId`
+  (always empty) as the envelope's `userId`; now the token's user.
+- **Play pressed right after connecting** (within the 1.5 s dashboard check) made the connect
+  handler and the cast both LAUNCH the receiver at once, and the ready screen (`Identify`) was
+  sent after the cast had started; it also marked the receiver "opened on a guess", so a command
+  to another Chromecast could have closed it. Launches are now serialized (`_launchLock`), and
+  `OnRemoteControlStartedAsync` backs off if a command arrived up to 5 s before it or while it
+  ran (`_lastCommandTicks`).
+
+Verified on the 12.4 test server as a non-admin user (`test`) in the web client: cast with the bar
+staying up and 38+ live updates containing the Chromecast; pause; page reload and reconnect while
+playing; Disconnect (user removed from both Chromecasts, receiver closed); Play 0.3 s after
+connecting (one launch, no ready screen). Not yet confirmed in the macOS app itself.
+
+Environment notes: this Mac now has only the .NET 11 runtime, so local test runs need
+`DOTNET_ROLL_FORWARD=Major dotnet test tests/Jellyfin.Plugin.Chromecast.Tests` (CI uses .NET 10).
+A VPN on the Mac (default route via `utun`) again made discovery find nothing.
+**Test as a non-admin too** - the test server has a non-admin user `test` for that.
 
 ### Investigated, fixed by server config (not this plugin): subtitles drift after seeking
 

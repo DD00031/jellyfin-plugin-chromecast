@@ -75,6 +75,10 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private readonly ILogger<ChromecastSessionController> _logger;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
 
+    // Serializes joining/launching the receiver: a cast and the connect handler can both get here
+    // at the same moment (Play pressed right after connecting), and must not both LAUNCH.
+    private readonly SemaphoreSlim _launchLock = new(1, 1);
+
     private ChromecastReceiver _receiver;
     private readonly string _serverAddress;
     private ChromecastClient? _client;
@@ -143,6 +147,9 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
     private long _lastActivityTicks = DateTime.UtcNow.Ticks;
 
+    /// <summary>When the last Play/Playstate/GeneralCommand arrived (not other activity).</summary>
+    private long _lastCommandTicks;
+
     /// <summary>
     /// Whether the receiver has an item loaded (playing or paused). Only cleared on positive
     /// evidence from the receiver's own broadcasts, so an unexpected broadcast shape can never
@@ -209,7 +216,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
-        MarkActivity();
+        // As an additional user (see AddViewer) this session also receives that user's general
+        // server messages, such as UserDataChanged; only commands count as activity.
+        if (name is SessionMessageType.Play or SessionMessageType.Playstate or SessionMessageType.GeneralCommand)
+        {
+            MarkActivity();
+            Interlocked.Exchange(ref _lastCommandTicks, DateTime.UtcNow.Ticks);
+        }
 
         var controllingUserId = data switch
         {
@@ -222,6 +235,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         {
             _lastControllingUserId = controllingUserId;
             _openedOnConnectFor = Guid.Empty;
+            AddViewer(controllingUserId);
             RememberAsLastTarget(controllingUserId);
 
             // This is the Chromecast the user actually picked - close any other one that was
@@ -351,6 +365,54 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not show a message in the casting app");
+        }
+    }
+
+    /// <summary>
+    /// Lets <paramref name="userId"/>'s clients follow this Chromecast. Jellyfin only sends a
+    /// non-admin client live session updates for sessions that contain its user
+    /// (SessionInfoWebSocketListener), and jellyfin-web treats a remote player missing from an
+    /// update as gone and switches back to itself - so without this a non-admin was disconnected
+    /// on the first playback event after casting. The session keeps no primary user, so it still
+    /// shows in everyone's cast menu, and the server records no watch history for additional
+    /// users of such a session (SessionManager.GetUsers returns none when UserId is empty).
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    public void AddViewer(Guid userId)
+    {
+        if (userId == Guid.Empty || _session.ContainsUser(userId))
+        {
+            return;
+        }
+
+        try
+        {
+            _sessionManager.AddAdditionalUser(string.Empty, _session.Id, userId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not let user {UserId} follow Chromecast {Name}", userId, _receiver.Name);
+        }
+    }
+
+    /// <summary>
+    /// Undoes <see cref="AddViewer"/> once the user disconnected from the remote player.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    public void RemoveViewer(Guid userId)
+    {
+        if (userId == Guid.Empty || !_session.ContainsUser(userId))
+        {
+            return;
+        }
+
+        try
+        {
+            _sessionManager.RemoveAdditionalUser(string.Empty, _session.Id, userId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not stop user {UserId} following Chromecast {Name}", userId, _receiver.Name);
         }
     }
 
@@ -665,6 +727,19 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// <returns>The app's transport id (null on failure), and whether it was freshly launched.</returns>
     private async Task<(string? TransportId, bool Launched)> EnsureReceiverAppAsync(ChromecastClient client, CancellationToken cancellationToken)
     {
+        await _launchLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await EnsureReceiverAppCoreAsync(client, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _launchLock.Release();
+        }
+    }
+
+    private async Task<(string? TransportId, bool Launched)> EnsureReceiverAppCoreAsync(ChromecastClient client, CancellationToken cancellationToken)
+    {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var appId = config.UseUnstableReceiver ? UnstableReceiverAppId : StableReceiverAppId;
 
@@ -732,7 +807,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         _logger.LogInformation("Adding {Count} item(s) to the Chromecast queue ({Command}) on {DeviceName}", items.Count, receiverCommand, _receiver.Name);
 
         var options = BuildPlayNowOptions(items, command);
-        return _connectSdkChannel.SendCommandAsync(receiverCommand, _session.UserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
+        return _connectSdkChannel.SendCommandAsync(receiverCommand, _mintedTokenUserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
     }
 
     internal static PlayNowOptions BuildPlayNowOptions(List<BaseItemDto> items, PlayRequest command)
@@ -889,13 +964,23 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
+        // The connect is only confirmed 1.5 s after the client subscribed (dashboard check), so a
+        // Play pressed right after connecting can already be on its way. The user is then using
+        // this Chromecast and the ready screen would only get in the way.
+        var startedAt = DateTime.UtcNow;
+        bool CommandArrivedSince(DateTime time) => new DateTime(Interlocked.Read(ref _lastCommandTicks), DateTimeKind.Utc) >= time;
+        if (CommandArrivedSince(startedAt - TimeSpan.FromSeconds(5)))
+        {
+            return;
+        }
+
         Interlocked.Increment(ref _castGeneration);
         MarkActivity();
 
         try
         {
             await EnsureAliveAsync().ConfigureAwait(false);
-            if (_appTransportId is not null)
+            if (_appTransportId is not null || CommandArrivedSince(startedAt))
             {
                 // Already open and answering - leave whatever it is showing alone.
                 return;
@@ -914,7 +999,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             }
 
             var (transportId, launched) = await EnsureReceiverAppAsync(client, CancellationToken.None).ConfigureAwait(false);
-            if (transportId is null)
+            if (transportId is null || CommandArrivedSince(startedAt))
             {
                 return;
             }
@@ -1139,7 +1224,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return Task.CompletedTask;
         }
 
-        return _connectSdkChannel.SendCommandAsync(command, _session.UserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
+        return _connectSdkChannel.SendCommandAsync(command, _mintedTokenUserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
     }
 
     private Task SendGeneralCommand(GeneralCommand? command, CancellationToken cancellationToken)
@@ -1608,6 +1693,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         _connectLock.Dispose();
+        _launchLock.Dispose();
     }
 }
 

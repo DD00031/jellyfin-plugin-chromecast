@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
@@ -101,6 +103,18 @@ public sealed class RemoteControlListener : IWebSocketListener
                 break;
 
             case SessionMessageType.SessionsStart:
+                // A non-admin's client only gets live updates for sessions that contain its user,
+                // and drops a remote player missing from one. Do this right away, not after the
+                // dashboard check below: non-admins can't open the dashboard, and the client would
+                // otherwise lose the Chromecast on the first update after it connected.
+                if (connection.AuthorizationInfo.User is { } user && !user.HasPermission(PermissionKind.IsAdministrator))
+                {
+                    foreach (var controller in GetControllers())
+                    {
+                        controller.AddViewer(userId);
+                    }
+                }
+
                 _ = ConfirmRemoteControlAsync(connection, _subscriptions.SessionsStarted(connection), userId);
                 break;
 
@@ -162,6 +176,7 @@ public sealed class RemoteControlListener : IWebSocketListener
         _logger.LogInformation("{Device} disconnected from its remote player", connection.AuthorizationInfo.Device);
         foreach (var controller in GetControllers())
         {
+            controller.RemoveViewer(userId);
             _ = controller.OnRemoteControlEndedAsync(userId);
         }
     }
