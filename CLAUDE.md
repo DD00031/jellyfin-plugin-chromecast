@@ -996,10 +996,14 @@ the unstable default.
 
 ### Still open
 
-- **Stable receiver can't load external subtitle files** in v1.3.1 (fixed upstream in
-  jellyfin-chromecast `6be49ae`). Upstream has since tagged **v1.3.2, which contains `6be49ae`**
-  (checked 2026-12-10). Once the stable app id is confirmed to serve v1.3.2, consider switching
-  the `UseUnstableReceiver` default back to stable (and re-check its H.264 profile issue below).
+- **The stable receiver is fine again (checked 2026-12-10).** Upstream tagged v1.3.2 on
+  2026-10-17 (contains the external-subtitle fix `6be49ae`); its publish workflow deploys tags to
+  `apps.jellyfin.org/chromecast/stable/`, whose bundle reports `version:"1.3.2"`. Cast with
+  `UseUnstableReceiver=false` on the 12.4 test server: the receiver session reported
+  ApplicationVersion 1.3.2, the external `.srt` was fetched as `Stream.vtt` (200), and the H.264
+  Caminandes direct-streamed (the old five-H.264-CodecProfiles full-transcode problem is gone).
+  Not yet decided: whether to make stable the default again (only affects new installs; saved
+  settings are kept).
 - **Still to be confirmed by the user on real use**: an unplugged Chromecast leaving the menu
   within about a minute and the first connect after it restarts; the transfer-then-close-player
   case in the iOS app; the wrong-guess correction with two Chromecasts in use. Jellyfin 12.1 is
