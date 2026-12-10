@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.7.2",
+        "changelog": "New installs now use the stable version of Jellyfin's Chromecast app again: it loads subtitle files that sit next to the video now, and plays H.264 videos without transcoding. Existing installs keep their setting; to switch, untick 'Use the unstable receiver build' in the plugin settings.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.7.2/Jellyfin.Plugin.Chromecast_0.1.7.2.zip",
+        "checksum": "90706549a5d425384d1984e622606dfb",
+        "timestamp": "2026-12-10T21:12:44.0000000Z"
+      },
+      {
         "version": "0.1.7.1",
         "changelog": "When a show moves on to the next episode on the Chromecast (by itself or with the next/previous buttons), it now keeps the subtitle and audio track you chose instead of switching back to the default track, for example a forced subtitle track that is listed first.",
         "targetAbi": "12.0.0.0",

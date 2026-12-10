@@ -1,7 +1,7 @@
 ---
 name: "Chromecast"
 guid: "06afff54-6a74-4e08-9d50-9fa63803c73d"
-version: "0.1.7.1"
+version: "0.1.7.2"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DD00031"
@@ -17,6 +17,8 @@ category: "General"
 artifacts:
 - "Jellyfin.Plugin.Chromecast.dll"
 changelog: >
+  0.1.7.2: New installs now use the stable version of Jellyfin's Chromecast app again: it loads subtitle files that sit next to the video now, and plays H.264 videos without transcoding. Existing installs keep their setting; to switch, untick 'Use the unstable receiver build' in the plugin settings.
+
   0.1.7.1: When a show moves on to the next episode on the Chromecast (by itself or with the next/previous buttons), it now keeps the subtitle and audio track you chose instead of switching back to the default track, for example a forced subtitle track that is listed first.
 
   0.1.7.0: Fixes casting for users who are not administrators: the app no longer disconnects from the Chromecast right after you start a cast, the remote-control bar stays, and you can reconnect while something is playing without restarting the server. Also fixes a rare double start of Jellyfin on the TV when pressing Play right after connecting. Works on Jellyfin 12.0 through 12.4.
