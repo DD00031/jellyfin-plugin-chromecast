@@ -1023,6 +1023,14 @@ no carry command); DisplayContent → extraction after 2 s; opening E1 then E2 w
 **Not verified**: the actual time saved on slow storage (the test Mac's SSD extracts too fast to
 see a delay), and a cancel mid-extraction.
 
+The user's main server (context for anything that reads whole files): media lives on **Proton
+Drive, mounted with rclone** (cache on a SATA SSD), transcoded on the CPU (i5-8500T). So an
+extraction is effectively a download of the whole file, and it finishes around when the
+transcode (which also reads ahead through the file) does - which is why the user saw the
+subtitles appear "~2 s after the transcode finished". It also means the item-page prefetch
+downloads the file when a page stays open 2 s; if that turns out to be a problem, make it a
+setting. Released as 0.1.7.3.
+
 ### Investigated, fixed by server config (not this plugin): subtitles drift after seeking
 
 Reported: subtitles are in sync when playback just runs, but lag after seeking. Reproduced
