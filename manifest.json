@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.7.3",
+        "changelog": "Subtitles that are inside the video file no longer take a minute or more to appear: the plugin has the server prepare them before the Chromecast asks for them (when you press Play, when an item page stays open, and for the next episode while the current one plays). Fixes the next episode sometimes showing no subtitles even though they were switched on; the next episode now starts on the subtitle and audio track you were using.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.7.3/Jellyfin.Plugin.Chromecast_0.1.7.3.zip",
+        "checksum": "8b87856c30bcd4d226e2406151ca56ae",
+        "timestamp": "2026-12-12T20:56:00.0000000Z"
+      },
+      {
         "version": "0.1.7.2",
         "changelog": "New installs now use the stable version of Jellyfin's Chromecast app again: it loads subtitle files that sit next to the video now, and plays H.264 videos without transcoding. Existing installs keep their setting; to switch, untick 'Use the unstable receiver build' in the plugin settings.",
         "targetAbi": "12.0.0.0",
