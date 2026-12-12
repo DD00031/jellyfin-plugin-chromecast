@@ -1,9 +1,12 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Chromecast.Session;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -22,6 +25,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     private readonly IUserManager _userManager;
     private readonly IDtoService _dtoService;
     private readonly IServerApplicationHost _appHost;
+    private readonly IUserDataManager _userDataManager;
+    private readonly SubtitlePrefetcher _subtitlePrefetcher;
 
     private ChromecastDiscoveryManager? _manager;
     private bool _disposed;
@@ -35,13 +40,19 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     /// <param name="userManager">Instance of the <see cref="IUserManager"/> interface.</param>
     /// <param name="dtoService">Instance of the <see cref="IDtoService"/> interface.</param>
     /// <param name="appHost">Instance of the <see cref="IServerApplicationHost"/> interface.</param>
+    /// <param name="userDataManager">Instance of the <see cref="IUserDataManager"/> interface.</param>
+    /// <param name="subtitleEncoder">Instance of the <see cref="ISubtitleEncoder"/> interface.</param>
+    /// <param name="configurationManager">Instance of the <see cref="IServerConfigurationManager"/> interface.</param>
     public ChromecastHost(
         ILoggerFactory loggerFactory,
         ISessionManager sessionManager,
         ILibraryManager libraryManager,
         IUserManager userManager,
         IDtoService dtoService,
-        IServerApplicationHost appHost)
+        IServerApplicationHost appHost,
+        IUserDataManager userDataManager,
+        ISubtitleEncoder subtitleEncoder,
+        IServerConfigurationManager configurationManager)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastHost>();
@@ -50,6 +61,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         _userManager = userManager;
         _dtoService = dtoService;
         _appHost = appHost;
+        _userDataManager = userDataManager;
+        _subtitlePrefetcher = new SubtitlePrefetcher(subtitleEncoder, libraryManager, configurationManager, loggerFactory.CreateLogger<SubtitlePrefetcher>());
     }
 
     /// <inheritdoc />
@@ -70,7 +83,9 @@ public sealed class ChromecastHost : IHostedService, IDisposable
                 _libraryManager,
                 _userManager,
                 _dtoService,
-                _appHost);
+                _appHost,
+                _userDataManager,
+                _subtitlePrefetcher);
 
             _manager.Start();
         }
@@ -99,6 +114,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         }
 
         _manager?.Dispose();
+        _subtitlePrefetcher.Dispose();
         _disposed = true;
     }
 }

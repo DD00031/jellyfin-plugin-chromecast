@@ -36,6 +36,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
     private readonly IUserManager _userManager;
     private readonly IDtoService _dtoService;
     private readonly IServerApplicationHost _appHost;
+    private readonly IUserDataManager _userDataManager;
+    private readonly SubtitlePrefetcher _subtitlePrefetcher;
     private readonly ChromecastLocator _locator;
     private readonly ConcurrentDictionary<string, DateTime> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _missedScans = new(StringComparer.OrdinalIgnoreCase);
@@ -55,7 +57,9 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         ILibraryManager libraryManager,
         IUserManager userManager,
         IDtoService dtoService,
-        IServerApplicationHost appHost)
+        IServerApplicationHost appHost,
+        IUserDataManager userDataManager,
+        SubtitlePrefetcher subtitlePrefetcher)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastDiscoveryManager>();
@@ -64,6 +68,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         _userManager = userManager;
         _dtoService = dtoService;
         _appHost = appHost;
+        _userDataManager = userDataManager;
+        _subtitlePrefetcher = subtitlePrefetcher;
 
         // The locator logs several Information lines per scan (every 30 s, forever) - only show
         // them when the plugin's "Verbose logging" setting is on.
@@ -268,6 +274,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             _userManager,
             _dtoService,
             _appHost,
+            _userDataManager,
+            _subtitlePrefetcher,
             _loggerFactory);
 
         sessionInfo.AddController(controller);

@@ -210,6 +210,8 @@ Jellyfin.Plugin.Chromecast/
   Session/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
+    TrackCarryOver.cs                         - matching audio/subtitle tracks for the next item (pure, unit-tested)
+    SubtitlePrefetcher.cs                     - has the server extract embedded subtitles early; PlayQueue
     ChromecastSessionController.cs            - ISessionController: Jellyfin commands -> connectsdk commands,
                                                  connectsdk status -> Jellyfin session state
     RemoteControlListener.cs                  - IWebSocketListener: detects clients connecting to /
@@ -961,6 +963,65 @@ start on the right track by itself - use an episode that was never played. Also 
 server auto-installs new releases (scheduled "Update Plugins" task), which renames the plugin
 folder to `Chromecast_<new version>` - copy test builds into whatever `plugins/Chromecast_*`
 folder exists, and check the "Loaded plugin" log line.
+
+### RESOLVED (2026-12-12): subtitles appeared 1-2 minutes after the video started
+
+Reported from the main server (0.1.7.1, unstable receiver): when casting an episode, its
+subtitles only appeared after 1-2 minutes, with no user action; the user suspected the
+transcode finishing. The actual cause is subtitle **extraction** (server source v12.4,
+`SubtitleEncoder.GetReadableFile` → `ExtractAllExtractableSubtitles`): the receiver side-loads every text
+subtitle as `/Subtitles/{index}/0/Stream.vtt` (delivery method `External`, also for embedded
+subtitles), and for a subtitle *inside* the video file the server's first such request runs
+ffmpeg over the **whole file** (`-i file -map 0:N -an -vn -c:s copy ... -flush_packets 1`) to
+extract all its text subtitles, and only answers when that is done. The result is cached in
+`data/subtitles/<xx>/<media source id>/<index>.srt` (+ `.meta`), so a replay is instant. On the test Mac (SSD,
+file in page cache) a 6 GB MKV took 0.7 s; on a hard disk or NAS a large file takes a minute or
+more - and the log lines (`SubtitleEncoder: ... ffmpeg ...` / `ffmpeg subtitle extraction completed
+for ...`) look like a transcode finishing. External `.srt` files are only converted (instant).
+Jellyfin has no option to extract ahead of time; turning off `EnableSubtitleExtraction` makes it
+burn embedded subtitles in instead (instant, but a full video transcode).
+
+Fix (`Session/SubtitlePrefetcher.cs`): the plugin calls `ISubtitleEncoder.ExtractAllExtractableSubtitles`
+itself, earlier. The server locks extraction per output file and re-checks its cache after the
+lock, so the receiver's request waits for the running extraction instead of starting over.
+One extraction at a time; only for items with an embedded text subtitle that supports external
+delivery (`NeedsExtraction`), only for local files, only with extraction enabled.
+- **PlayNow**: for the start item, before connecting (measured: extraction started 0.2 s after
+  the request; the receiver asked for the `.vtt` 6-18 s later). For a slow extraction this only
+  shortens the wait by that much.
+- **DisplayContent** (item page opened while connected, nothing playing): after the page has been
+  open 2 s; cancelled when another item page is opened, kept when the item is played. A cancel
+  mid-run makes the server log two warnings ("Deleting extracted subtitle due to failure",
+  "Unable to get streams"); the plugin logs "Stopped preparing the subtitles of ..." before them.
+- **Next item in the queue**: 20 s after the current item is reported (so it doesn't compete with
+  the current item's start). The queue is the plugin's own guess (`PlayQueue`: PlayNow order,
+  PlayNext after the current item, PlayLast at the end); the receiver keeps the real one.
+
+Found while testing - two bugs in the 0.1.7.1 track carry-over:
+- The receiver reports the next item as soon as it has its PlaybackInfo, several seconds before
+  the player has loaded it (6 s for a large remux). A `SetSubtitleStreamIndex` in that window is
+  accepted and reported back as active, but there is no track yet, so nothing shows. The carry-over
+  now waits for the item's `playbackstart` (`_startedItemId`).
+- When the server picks **no** subtitle for the next item (none remembered, none default/forced),
+  `DefaultSubtitleStreamIndex` is null and the receiver's `createStreamInfo` creates **no** subtitle
+  tracks at all, so switching one on in place can never work (`setTextTrack` finds no track, but
+  the state is set). The carry-over then follows up with `SetAudioStreamIndex` for the same audio
+  track, which reloads the stream (`changeStream` keeps the subtitle state) with that subtitle -
+  measured ~10 s of rebuffering at the episode start for a large remux. Only a fallback now:
+- **Normal path**: together with the next-item extraction, `RememberTracksForNextItem` stores the
+  picked tracks as the next item's remembered selection (`UserItemData.SubtitleStreamIndex`/
+  `AudioStreamIndex` of the token's user - what Jellyfin itself saves during playback;
+  `MediaSourceManager.SetDefaultSubtitleStreamIndex` uses it when the user has "remember
+  selections" on, the default). The receiver's PlaybackInfo for the next item then already returns
+  that track: loaded with it active, `.vtt` fetched at load, no switching, no reload.
+
+Verified on the 12.4 test server with "Embedded Subs Show (2026)" (library "Test Shows", embedded
+non-default English SubRip; E1-E2 6 GB / 10 min, E3-E6 1.8 GB / 3 min): PlayNow → extraction before
+the receiver's request (answered in 22 ms); next episode via the fallback (E3→E4: `.vtt` fetched
+after the reload); next episode via remembered tracks (E5→E6: started on track 2, `.vtt` at load,
+no carry command); DisplayContent → extraction after 2 s; opening E1 then E2 within 1 s → only E2.
+**Not verified**: the actual time saved on slow storage (the test Mac's SSD extracts too fast to
+see a delay), and a cancel mid-extraction.
 
 ### Investigated, fixed by server config (not this plugin): subtitles drift after seeking
 

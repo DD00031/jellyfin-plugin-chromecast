@@ -72,6 +72,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private readonly IUserManager _userManager;
     private readonly IDtoService _dtoService;
     private readonly IServerApplicationHost _appHost;
+    private readonly IUserDataManager _userDataManager;
+    private readonly SubtitlePrefetcher _subtitlePrefetcher;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ChromecastSessionController> _logger;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
@@ -143,9 +145,19 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
     // Track carry-over between queued items (see TrackCarryOver / OnTracksReported).
     private readonly object _tracksLock = new();
+    private static readonly TimeSpan NextItemPrefetchDelay = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan BrowsePrefetchDelay = TimeSpan.FromSeconds(2);
     private TrackState _tracks;
     private TrackState? _carryFrom;
     private Guid _explicitStartItemId;
+    private Guid _startedItemId;
+    private readonly PlayQueue _queue = new();
+
+    // Subtitle extraction started for an item page the user is looking at (DisplayContent);
+    // cancelled when they open another item instead of playing this one.
+    private readonly object _prefetchLock = new();
+    private CancellationTokenSource _browsePrefetchCts = new();
+    private Guid _browsePrefetchItem;
 
     private DateTime _lastNotification;
 
@@ -179,6 +191,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         IUserManager userManager,
         IDtoService dtoService,
         IServerApplicationHost appHost,
+        IUserDataManager userDataManager,
+        SubtitlePrefetcher subtitlePrefetcher,
         ILoggerFactory loggerFactory)
     {
         _session = session;
@@ -189,6 +203,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         _userManager = userManager;
         _dtoService = dtoService;
         _appHost = appHost;
+        _userDataManager = userDataManager;
+        _subtitlePrefetcher = subtitlePrefetcher;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastSessionController>();
     }
@@ -684,11 +700,50 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _tracks = default;
             _carryFrom = null;
             _explicitStartItemId = Guid.Empty;
+            _startedItemId = Guid.Empty;
+            _queue.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Has the server extract the item's embedded subtitles now rather than when the receiver
+    /// asks for them (see <see cref="SubtitlePrefetcher"/>). An extraction started for an item
+    /// page is cancelled when another item page is opened, and kept when the item is played.
+    /// </summary>
+    private void PrefetchSubtitles(Guid itemId, bool browsing)
+    {
+        lock (_prefetchLock)
+        {
+            if (browsing && itemId == _browsePrefetchItem)
+            {
+                return;
+            }
+
+            if (itemId != _browsePrefetchItem)
+            {
+                _browsePrefetchCts.Cancel();
+            }
+
+            // Not cancelled when it's the same item: that extraction now belongs to the playback.
+            _browsePrefetchCts = new CancellationTokenSource();
+            _browsePrefetchItem = browsing ? itemId : Guid.Empty;
+            // Item pages only once the user stays on one, so scrolling through doesn't read files.
+            if (browsing)
+            {
+                _subtitlePrefetcher.Prefetch(itemId, BrowsePrefetchDelay, _browsePrefetchCts.Token);
+            }
+            else
+            {
+                _subtitlePrefetcher.Prefetch(itemId);
+            }
         }
     }
 
     private async Task<bool> SendPlayNowAsync(PlayRequest command, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
     {
+        // Before anything else: the receiver asks for the subtitles 5-20 s from now.
+        PrefetchSubtitles(items[GetStartIndex(command, items.Count)].Id, browsing: false);
+
         await EnsureAliveAsync().ConfigureAwait(false);
         var client = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
         if (client is null || _connectSdkChannel is null)
@@ -731,6 +786,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _tracks = default;
             _carryFrom = null;
             _explicitStartItemId = items[GetStartIndex(command, items.Count)].Id;
+            _startedItemId = Guid.Empty;
+            _queue.Reset(items.Select(i => i.Id));
         }
 
         await _connectSdkChannel.SendCommandAsync("PlayNow", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, options, transportId).ConfigureAwait(false);
@@ -831,6 +888,18 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         var receiverCommand = command.PlayCommand == PlayCommand.PlayNext ? "PlayNext" : "PlayLast";
         _logger.LogInformation("Adding {Count} item(s) to the Chromecast queue ({Command}) on {DeviceName}", items.Count, receiverCommand, _receiver.Name);
+
+        lock (_tracksLock)
+        {
+            if (command.PlayCommand == PlayCommand.PlayNext)
+            {
+                _queue.InsertAfter(_tracks.ItemId, items.Select(i => i.Id));
+            }
+            else
+            {
+                _queue.Append(items.Select(i => i.Id));
+            }
+        }
 
         var options = BuildPlayNowOptions(items, command);
         return _connectSdkChannel.SendCommandAsync(receiverCommand, _mintedTokenUserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
@@ -1351,6 +1420,12 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         Interlocked.Increment(ref _castGeneration);
 
+        // Likely to be played next; not while something plays (browsing then, not choosing).
+        if (_session.NowPlayingItem is null && Guid.TryParse(itemId, out var displayedItemId))
+        {
+            PrefetchSubtitles(displayedItemId, browsing: true);
+        }
+
         try
         {
             // The user navigated, so the app's player page (if it was open) is closed: any Stop
@@ -1613,7 +1688,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return Task.CompletedTask;
         }
 
-        OnTracksReported(info);
+        OnTracksReported(info, started: true);
 
         return _sessionManager.OnPlaybackStart(new PlaybackStartInfo
         {
@@ -1635,7 +1710,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return Task.CompletedTask;
         }
 
-        OnTracksReported(info);
+        OnTracksReported(info, started: false);
         info.SessionId = _session.Id;
         return _sessionManager.OnPlaybackProgress(info);
     }
@@ -1665,7 +1740,9 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// track choice, so without this the server's default (e.g. a forced subtitle track listed
     /// first) replaced the track the user had picked, on every next episode.
     /// </summary>
-    private void OnTracksReported(PlaybackProgressInfo info)
+    /// <param name="info">The receiver's report.</param>
+    /// <param name="started">Whether this is the item's playbackstart report.</param>
+    private void OnTracksReported(PlaybackProgressInfo info, bool started)
     {
         if (info.ItemId == Guid.Empty)
         {
@@ -1673,11 +1750,14 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         TrackState? carry = null;
+        Guid? upNext = null;
         var current = new TrackState(info.ItemId, info.MediaSourceId, info.AudioStreamIndex, info.SubtitleStreamIndex);
         lock (_tracksLock)
         {
             if (info.ItemId != _tracks.ItemId)
             {
+                upNext = _queue.NextAfter(info.ItemId);
+
                 if (info.ItemId == _explicitStartItemId)
                 {
                     _explicitStartItemId = Guid.Empty;
@@ -1702,8 +1782,16 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 };
             }
 
-            // Wait for a report that says which tracks the receiver actually picked.
-            if (_carryFrom is { } from && info.AudioStreamIndex is not null)
+            if (started)
+            {
+                _startedItemId = info.ItemId;
+            }
+
+            // Wait until the item plays: the receiver reports the new item as soon as it has its
+            // PlaybackInfo, but its subtitle tracks only exist once the player has loaded it, and
+            // a subtitle switch before that is accepted (and reported back) but shows nothing.
+            // Also wait for a report that says which tracks the receiver actually picked.
+            if (_carryFrom is { } from && info.AudioStreamIndex is not null && _startedItemId == info.ItemId)
             {
                 carry = from;
                 _carryFrom = null;
@@ -1713,6 +1801,79 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         if (carry is { } previous)
         {
             _ = CarryTracksOverAsync(previous, current);
+        }
+
+        if (upNext is { } next)
+        {
+            _ = PrefetchNextItemSubtitlesAsync(info.ItemId, next);
+        }
+    }
+
+    /// <summary>
+    /// Prepares the next item while the current one plays - after a while, so the work (a full
+    /// read of the next file for its subtitles) doesn't slow down the current item's start.
+    /// </summary>
+    private async Task PrefetchNextItemSubtitlesAsync(Guid current, Guid next)
+    {
+        await Task.Delay(NextItemPrefetchDelay).ConfigureAwait(false);
+        TrackState tracks;
+        lock (_tracksLock)
+        {
+            if (_tracks.ItemId != current)
+            {
+                return;
+            }
+
+            tracks = _tracks;
+        }
+
+        RememberTracksForNextItem(tracks, next);
+        _subtitlePrefetcher.Prefetch(next);
+    }
+
+    /// <summary>
+    /// Stores the tracks matching the current item's as the next item's remembered selection
+    /// (the same per-item user data Jellyfin saves while an item plays). The server uses that as
+    /// the default when the receiver moves on, so the next item loads with the right subtitle and
+    /// audio track: no flash of the default track, and no stream reload for a subtitle the server
+    /// would otherwise not have picked (<see cref="CarryTracksOverAsync"/> stays as the fallback).
+    /// Only applies when the user has "remember selections" on (the default).
+    /// </summary>
+    private void RememberTracksForNextItem(TrackState current, Guid nextItemId)
+    {
+        try
+        {
+            var user = _mintedTokenUserId == Guid.Empty ? null : _userManager.GetUserById(_mintedTokenUserId);
+            var item = _libraryManager.GetItemById(nextItemId);
+            if (user is null || item is null || !item.EnableRememberingTrackSelections)
+            {
+                return;
+            }
+
+            var currentStreams = GetMediaStreams(current.ItemId, current.MediaSourceId);
+            var nextStreams = GetMediaStreams(nextItemId, null);
+            if (currentStreams.Count == 0 || nextStreams.Count == 0)
+            {
+                return;
+            }
+
+            var subtitle = user.RememberSubtitleSelections ? TrackCarryOver.PickSubtitle(current.Subtitle, currentStreams, nextStreams) : null;
+            var audio = user.RememberAudioSelections ? TrackCarryOver.PickAudio(current.Audio, currentStreams, nextStreams) : null;
+            var data = _userDataManager.GetUserData(user, item);
+            if (data is null
+                || ((subtitle is null || subtitle == data.SubtitleStreamIndex) && (audio is null || audio == data.AudioStreamIndex)))
+            {
+                return;
+            }
+
+            data.SubtitleStreamIndex = subtitle ?? data.SubtitleStreamIndex;
+            data.AudioStreamIndex = audio ?? data.AudioStreamIndex;
+            _userDataManager.SaveUserData(user, item, data, UserDataSaveReason.UpdateUserData, CancellationToken.None);
+            _logger.LogInformation("Set the tracks for {ItemName}, next on {Name}: subtitle {Subtitle}, audio {Audio}", item.Name, _receiver.Name, data.SubtitleStreamIndex, data.AudioStreamIndex);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not set the tracks for the next item on Chromecast {Name}", _receiver.Name);
         }
     }
 
@@ -1740,15 +1901,31 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 changed = true;
             }
 
-            if (audio is { } audioIndex && audioIndex != next.Audio)
+            // When the server picked no subtitle for the new item (no remembered or default
+            // track), the receiver loaded it without any subtitle tracks (createStreamInfo skips
+            // them all when DefaultSubtitleStreamIndex is null). The switch above then only sets
+            // its state - and reports the track as active - while nothing is shown. Reloading the
+            // stream (an audio "change" to the same track) requests PlaybackInfo with that
+            // subtitle, which loads the tracks with it active.
+            var needsReload = changed && subtitle >= 0 && next.Subtitle is null;
+            var audioIndex = audio ?? next.Audio;
+            if (audioIndex is not null && (audioIndex != next.Audio || needsReload))
             {
                 if (changed)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false);
                 }
 
-                _logger.LogInformation("Keeping the audio track from the previous item on {Name} (track {Index})", _receiver.Name, audioIndex);
-                await SendReceiverCommandAsync("SetAudioStreamIndex", new SetIndexOptions { Index = audioIndex }).ConfigureAwait(false);
+                if (audioIndex != next.Audio)
+                {
+                    _logger.LogInformation("Keeping the audio track from the previous item on {Name} (track {Index})", _receiver.Name, audioIndex);
+                }
+                else
+                {
+                    _logger.LogInformation("Reloading the stream on {Name} so it loads the subtitle tracks", _receiver.Name);
+                }
+
+                await SendReceiverCommandAsync("SetAudioStreamIndex", new SetIndexOptions { Index = audioIndex.Value }).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -1830,6 +2007,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             {
                 _logger.LogDebug(ex, "Error disconnecting Chromecast {Name} during dispose", _receiver.Name);
             }
+        }
+
+        lock (_prefetchLock)
+        {
+            _browsePrefetchCts.Cancel();
         }
 
         _connectLock.Dispose();
