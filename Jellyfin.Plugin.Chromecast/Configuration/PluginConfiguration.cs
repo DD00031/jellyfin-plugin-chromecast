@@ -17,6 +17,7 @@ public class PluginConfiguration : BasePluginConfiguration
         DeviceNamePrefix = string.Empty;
         UseUnstableReceiver = false;
         OpenReceiverOnConnect = true;
+        IdleCloseMinutes = 15;
         SkipSpeedTest = false;
         StreamingBitrateMbps = 20;
         LastCastTargets = [];
@@ -58,6 +59,15 @@ public class PluginConfiguration : BasePluginConfiguration
     /// is closed again as soon as the user sends anything to the Chromecast they actually chose.
     /// </summary>
     public bool OpenReceiverOnConnect { get; set; }
+
+    /// <summary>
+    /// Gets or sets how long (in minutes) Jellyfin stays open on a Chromecast with nothing playing
+    /// and nothing sent to it. The Chromecast itself closes an idle receiver after about 5 minutes
+    /// (CAF's idle timeout, which the receiver only turns off in its debug builds); the plugin
+    /// reopens it until this time is up. Then it closes it and disconnects the Jellyfin apps that
+    /// were connected to the Chromecast. Minimum 5.
+    /// </summary>
+    public int IdleCloseMinutes { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the receiver is told what bitrate to use

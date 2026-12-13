@@ -666,9 +666,11 @@ the measured bitrate for 10 minutes, and its first message also triggers
   access token`), which would kill a stream still running on the old token - e.g. a DisplayContent
   from browsing while something plays.
 
-**Lingering screen:** the receiver sets CAF's `disableIdleTimeout = true` (`maincontroller.ts`),
-so it only exits when every sender disconnects - and this plugin's heartbeat plus 5 s keep-alive
-never disconnect. Fixes:
+**Lingering screen:** this section assumed the receiver sets CAF's `disableIdleTimeout = true`
+(`maincontroller.ts`) and so only exits when every sender disconnects. **Wrong for the published
+receivers** (corrected 2026-12-13): it only does that in debug builds; stable/unstable close
+themselves 5 minutes after going idle - see "Idle close" further down. What follows is still how
+the plugin closes the receiver itself. Fixes:
 - `Stop` now sends the receiver's `Stop`, then (in the background - Jellyfin holds the client's
   Stop HTTP request open until the controller returns, measured 2+ s) `CloseReceiverAppAsync`:
   wait 2 s so the receiver can report `/Sessions/Playing/Stopped` with its token, then
@@ -1062,6 +1064,70 @@ entries each requiring one `VideoProfile` ("high 10", "high", "main", ...). Jell
 matching codec profile, so every H.264 file fails with `VideoProfileNotSupported` and is fully
 transcoded. The unstable receiver direct-streams H.264 (seen with Caminandes) - another reason for
 the unstable default (stable v1.3.2 no longer has this problem).
+
+### RESOLVED (2026-12-13): the receiver closed after ~5 minutes idle, the app stayed "connected"
+
+Reported: connect without playing or browsing, and after 3-4 minutes the Chromecast closes
+Jellyfin, while the Jellyfin app still shows it as connected (opening an item page reopens it).
+
+Cause: **CAF's own idle timeout.** jellyfin-chromecast only sets `disableIdleTimeout = true` in
+debug builds (`maincontroller.ts`, `if (!import.meta.env.PROD)`), so the published stable/unstable
+receivers keep it. `IdleTimeoutManager` in `cast_receiver_framework.js` stops the app
+5 minutes after it started, after playback ended or failed, or after a load, and 20 minutes after
+a pause; `TIME_UPDATE` during playback cancels it. Measured: `playbackstop` at 21:19:43, device
+CLOSE at 21:24:44. The device closes the app by sending `CLOSE` from the app's transport, which
+SharpCaster reports as `Disconnected` - so the plugin noticed, but only revoked the token; the
+clients were never told. Nothing the plugin sends resets the timer (Identify/DisplayContent don't
+touch the player).
+
+Fix:
+- **Setting `IdleCloseMinutes`** ("Close when idle after", default 15, minimum 5), replacing the
+  hard-coded 30-minute `IdleCloseAfter`. Idle = no Play/Playstate/GeneralCommand and no broadcast
+  with an item loaded (`IdleSince`).
+- **Reopen after CAF's close** (`OnReceiverClosedOnDeviceAsync`): when the receiver disappears
+  4.5-6 minutes after it launched or last reported anything (`_lastReceiverEventTicks`), no other
+  app took over and the idle time isn't up, the plugin relaunches it with `Identify`. The user sees
+  the Chromecast's own loading screen for a moment. On a dropped connection it first reconnects and
+  checks the device's app list: if our receiver is still running (network hiccup, heartbeat
+  timeout) it just rejoins.
+- **Disconnect on both sides**: any other close (idle time up, another app cast, closed from the
+  TV/Google Home) ends the plugin's session with `ISessionManager.ReportSessionEnded`. That is the
+  only thing that makes a client let go: jellyfin-web's `sessionPlayer` `processUpdatedSessions`
+  switches to the local player when its target is missing from a `Sessions` update, and
+  `SessionInfoWebSocketListener` pushes one immediately on `SessionEnded`. Ending the session
+  disposes the controller; `ChromecastDiscoveryManager.OnSessionEnded` registers the Chromecast
+  again 5 s later. The plugin's own closes (Stop+close on disconnect, Test, wrong connect guess) set
+  `_closingReceiver` so they don't trigger this.
+- Receivers freshly opened on the ready screen (connect, DisplayContent, reopen) now start with
+  `_receiverHasItem = false`; before, "reset to true on every launch" meant the plugin's own idle
+  close never applied to them.
+
+Verified on the 12.4 test server with Eettafel TV and the web client (limit set to 8 minutes):
+connect at 21:27:21 → CAF closed it at 21:32:21 → reopened 2.5 s later → closed by the plugin at
+21:35:19 → the web client logged `SessionsStop` at 21:35:21 and its cast icon went back to
+"not connected" → Chromecast back in the menu at 21:35:26. Closing the receiver from outside with
+a CastV2 script 40 s after connecting: client disconnected within 0.3 s, no reopen. Not tested:
+the 20-minute paused close (expected: clients disconnected, since it's outside the reopen window).
+
+**The saffsd fork** (`github.com/saffsd/jellyfin-plugin-chromecast`, forked at 0.1.6.0) was
+reviewed the same day. Ported, with its tests (87 tests now):
+- SharpCaster patch 6 (`e846085`, files taken as-is): the `async void` heartbeat methods threw
+  `IOException: Broken pipe` on a half-open socket and **killed the Jellyfin process** (a restart
+  loop on their server). Also moved `OnReceiverReported` inside the status handler's try.
+- `LenientInt64Converter`/`LenientInt32Converter` (`d62d16e`): the receiver sends fractional
+  `PositionTicks` (`116658329.99999999`), which failed the whole broadcast.
+- `_receiverHasItem` only set by a broadcast that names an item (volume broadcasts blank
+  `ItemId`), and a late `playbackstop` for the previous item no longer marks the new one idle
+  (`StopsTheItemOnScreen`); details timer not armed for a DisplayContent while playing.
+- A `playbackstop` with a blank `ItemId` (end of an item) falls back to the last reported item
+  (`ResolveStoppedItemId`, `17fb3fd`) - otherwise Jellyfin ignores it and the session stays
+  "playing". Verified: an item played to its end now clears the plugin's session.
+Not ported: the 10 s grace before closing on disconnect (`24a32a7`, guards against something the
+fork itself found doesn't happen), the Dolby audio transcode filter (AC-3/E-AC-3 removed from the
+receiver's transcoding profiles; not seen here), clearing the receiver's own stuck session at the
+end of an item (`f8ac8ba`; seen here too - the receiver never reports that stop, Jellyfin's
+inactive-session check clears it after ~5 minutes) and stopping the outgoing item before a new
+PlayNow (`f8ac8ba`, workaround for the receiver's ready screen covering the video).
 
 ### Still open
 

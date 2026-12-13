@@ -62,6 +62,10 @@ app already has. Pick one, press Play, and it plays on the TV.
 4. **Stop:** the TV goes back to the ready screen, ready for the next thing.
 5. **Disconnect:** tap the cast icon and choose Disconnect. Jellyfin closes on the TV.
 
+Left alone with nothing playing, Jellyfin closes on the TV after 15 minutes (adjustable), and your
+Jellyfin app shows the Chromecast as disconnected. The same happens when something else is cast to
+the Chromecast or Jellyfin is closed on the TV itself.
+
 You can also start watching on your phone and move it to the TV: tap the cast icon inside the
 player and pick a Chromecast. It continues where you were, and keeps playing when you close the
 player on the phone.
@@ -81,6 +85,7 @@ show Jellyfin's ready screen on it for a few seconds.
 | Device name prefix | Optional text put in front of each Chromecast's name in the cast menu. |
 | Use the unstable receiver build | Off by default. Uses the beta of Jellyfin's Chromecast app, which gets every change right away: newer fixes, but it can also break. Earlier versions of this plugin turned it on because the stable app couldn't load subtitle files next to the video; it can now, so you can turn it off. |
 | Show the ready screen when you connect | On by default. Opens Jellyfin on the TV as soon as you connect, before you play anything. |
+| Close when idle after | Default 15 minutes, minimum 5. How long Jellyfin stays open on the TV while nothing plays and you don't use it; then it closes and your Jellyfin app disconnects from the Chromecast. The Chromecast itself closes an idle app after 5 minutes, so the plugin reopens it until this time is up; you see the Chromecast's own loading screen for a moment when it does. |
 | Skip the network speed test | Off by default. The Chromecast normally measures its connection to your server before the first video, which takes several seconds. Turn this on if your network is fast and steady, for a quicker start. Leave it off on slow or unreliable Wi-Fi, where the measurement prevents stuttering. |
 | Bitrate when the speed test is skipped | Default 20 Mbps, which suits a 1080p Chromecast on good Wi-Fi. Lower it if video stutters; raise it for a 4K Chromecast on a fast network. |
 | Verbose logging | Off by default. Writes every discovery scan and every message to the server log; turn it on when reporting a problem. |

@@ -41,6 +41,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
     private readonly ChromecastLocator _locator;
     private readonly ConcurrentDictionary<string, DateTime> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _missedScans = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ChromecastReceiver> _receivers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _addDeviceLock = new(1, 1);
     private readonly Timer _staleSweepTimer;
     private static readonly TimeSpan ScanTime = TimeSpan.FromSeconds(3);
@@ -96,7 +97,42 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             Plugin.Instance.ConfigurationChanged += OnConfigurationChanged;
         }
 
+        _sessionManager.SessionEnded += OnSessionEnded;
         _ = Task.Run(() => RunDiscoveryLoopAsync(interval, _loopCts.Token));
+    }
+
+    /// <summary>
+    /// A controller ends its own session to disconnect the Jellyfin apps connected to it (they
+    /// only let go of a remote player when it disappears from the session list). Put the
+    /// Chromecast back in the cast menu a few seconds later, once that update has gone out,
+    /// instead of waiting for the next discovery scan.
+    /// </summary>
+    private void OnSessionEnded(object? sender, SessionEventArgs e)
+    {
+        var deviceId = e.SessionInfo.DeviceId;
+        if (_disposed
+            || !string.Equals(e.SessionInfo.Client, "Chromecast", StringComparison.Ordinal)
+            || deviceId is null
+            || !_receivers.TryGetValue(deviceId, out var receiver))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), _loopCts.Token).ConfigureAwait(false);
+                await ProcessReceiverAsync(receiver).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not add Chromecast {Name} back to the cast menu", receiver.Name);
+            }
+        });
     }
 
     private async Task RunDiscoveryLoopAsync(TimeSpan interval, CancellationToken cancellationToken)
@@ -222,6 +258,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         }
 
         var deviceId = GetStableDeviceId(receiver);
+        _receivers[deviceId] = receiver;
         _lastSeen[deviceId] = DateTime.UtcNow;
 
         await _addDeviceLock.WaitAsync().ConfigureAwait(false);
@@ -392,6 +429,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         {
             Plugin.Instance.ConfigurationChanged -= OnConfigurationChanged;
         }
+
+        _sessionManager.SessionEnded -= OnSessionEnded;
 
         _loopCts.Cancel();
         _loopCts.Dispose();

@@ -21,6 +21,7 @@ using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
 using Sharpcaster;
 using Sharpcaster.Models;
+using Sharpcaster.Models.ChromecastStatus;
 
 namespace Jellyfin.Plugin.Chromecast.Session;
 
@@ -63,7 +64,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// </summary>
     private static readonly JsonSerializerOptions ApiJsonOptions = new()
     {
-        Converters = { new JsonStringEnumConverter(), new FlexibleGuidConverter() }
+        Converters =
+        {
+            new JsonStringEnumConverter(),
+            new FlexibleGuidConverter(),
+            new LenientInt64Converter(),
+            new LenientInt32Converter()
+        }
     };
 
     private readonly SessionInfo _session;
@@ -113,13 +120,39 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// <summary>Bumped by every cast and Stop, so a delayed receiver close can tell it's been superseded.</summary>
     private int _castGeneration;
 
-    /// <summary>
-    /// Fallback for when a disconnect goes unnoticed (app killed, or a client that doesn't send
-    /// SessionsStop) - the receiver disables CAF's own idle timeout.
-    /// </summary>
     private static readonly object LastTargetLock = new();
 
-    private static readonly TimeSpan IdleCloseAfter = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// How long the receiver stays open with nothing playing and no commands (the "Close when
+    /// idle after" setting). Also the fallback for a disconnect that goes unnoticed (app killed).
+    /// </summary>
+    private static TimeSpan IdleCloseAfter
+        => TimeSpan.FromMinutes(Math.Max(5, (Plugin.Instance?.Configuration ?? new PluginConfiguration()).IdleCloseMinutes));
+
+    /// <summary>
+    /// The Chromecast closes an idle receiver by itself: CAF's IdleTimeoutManager (in
+    /// cast_receiver_framework.js) stops the app 5 minutes after it started, after playback ended
+    /// or failed, or after a load, and 20 minutes after a pause; time updates during playback
+    /// cancel it. Jellyfin's receiver only turns it off (<c>disableIdleTimeout</c>) in its debug
+    /// builds. A close 5 minutes (give or take, the keep-alive runs every 5 s) after the receiver
+    /// was opened or last reported anything is taken to be that timer; any other close is the
+    /// user's (another app, or stopped from the TV or Google Home).
+    /// </summary>
+    private static readonly TimeSpan DeviceIdleCloseMin = TimeSpan.FromMinutes(4.5);
+
+    private static readonly TimeSpan DeviceIdleCloseMax = TimeSpan.FromMinutes(6);
+
+    /// <summary>The idle screen Chromecasts run when no app is open.</summary>
+    private const string BackdropAppId = "E8C28D3C";
+
+    /// <summary>Set while the plugin closes the receiver itself, so that close isn't mistaken for the device's.</summary>
+    private volatile bool _closingReceiver;
+
+    /// <summary>When the receiver last launched or reported anything.</summary>
+    private long _lastReceiverEventTicks = DateTime.UtcNow.Ticks;
+
+    /// <summary>When the receiver last reported an item loaded.</summary>
+    private long _lastPlayingTicks;
 
     private Guid _lastControllingUserId;
 
@@ -175,6 +208,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// get a playing movie closed as "idle".
     /// </summary>
     private volatile bool _receiverHasItem = true;
+
+    /// <summary>
+    /// The item the receiver was last seen playing. The receiver blanks <c>ItemId</c> in the
+    /// <c>playbackstop</c> it broadcasts when an item reaches its end, so this is the only thing
+    /// left to identify what finished. (From the saffsd fork, 17fb3fd.)
+    /// </summary>
+    private Guid _reportedItemId;
 
     private bool _disposed;
     private volatile bool _stale;
@@ -454,10 +494,137 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         _appKeepAliveTimer = new Timer(_ => AppKeepAliveTick(client, transportId), null, interval, interval);
     }
 
-    private static async Task PingAsync(ChromecastClient client, string transportId)
+    private static async Task<ChromecastStatus?> PingAsync(ChromecastClient client, string transportId)
     {
         await client.ConnectionChannel.ConnectAsync(transportId).ConfigureAwait(false);
-        await client.ReceiverChannel.GetChromecastStatusAsync().ConfigureAwait(false);
+        return await client.ReceiverChannel.GetChromecastStatusAsync().ConfigureAwait(false);
+    }
+
+    private static string CurrentAppId
+        => (Plugin.Instance?.Configuration ?? new PluginConfiguration()).UseUnstableReceiver ? UnstableReceiverAppId : StableReceiverAppId;
+
+    /// <summary>Since when nothing has been playing and nothing was sent to this Chromecast.</summary>
+    private DateTime IdleSince => new(Math.Max(Interlocked.Read(ref _lastActivityTicks), Interlocked.Read(ref _lastPlayingTicks)), DateTimeKind.Utc);
+
+    /// <summary>
+    /// The receiver closed without the plugin asking: either the device dropped our connection
+    /// (what happens when the app stops - its transport sends CLOSE) or the keep-alive found it
+    /// gone from the device's app list. If that looks like the Chromecast's own idle timer and the
+    /// "Close when idle after" time isn't up, reopen it on the ready screen; otherwise disconnect
+    /// the Jellyfin apps connected to it, which would still show the Chromecast as connected.
+    /// </summary>
+    private async Task OnReceiverClosedOnDeviceAsync(ChromecastStatus? status)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            var quietFor = now - new DateTime(Interlocked.Read(ref _lastReceiverEventTicks), DateTimeKind.Utc);
+
+            if (status is null)
+            {
+                // Only the connection dropped: look at the device itself. A network hiccup or a
+                // heartbeat timeout drops it too, with the receiver (and a movie) still running.
+                var client = await EnsureConnectedAsync(CancellationToken.None).ConfigureAwait(false);
+                if (client is null)
+                {
+                    await RevokeAccessTokenAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                status = await client.ReceiverChannel.GetChromecastStatusAsync().WithTimeoutAsync(CastTimeout.Command, "Checking the receiver").ConfigureAwait(false);
+                if (status?.Applications?.Any(a => a.AppId == CurrentAppId) == true)
+                {
+                    _logger.LogInformation("The Jellyfin receiver on {Name} is still running, reconnected to it", _receiver.Name);
+                    await EnsureReceiverAppAsync(client, CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            var idleFor = now - IdleSince;
+            var otherApp = status?.Applications?.FirstOrDefault(a => a.AppId != CurrentAppId && a.AppId != BackdropAppId);
+            var idleTimer = otherApp is null && quietFor >= DeviceIdleCloseMin && quietFor <= DeviceIdleCloseMax;
+
+            _appTransportId = null;
+            StopAppKeepAlive();
+            ForgetPlayRequests();
+            _showingDetails = false;
+            _ignoreNextStop = false;
+
+            if (idleTimer && idleFor < IdleCloseAfter)
+            {
+                _logger.LogInformation(
+                    "Chromecast {Name} closed the idle Jellyfin receiver by itself; reopening it (closes after {Minutes} minutes without use)",
+                    _receiver.Name,
+                    IdleCloseAfter.TotalMinutes);
+                if (await ReopenReadyScreenAsync().ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+
+            _logger.LogInformation(
+                "Jellyfin is no longer open on {Name} ({Reason}); disconnecting the Jellyfin apps connected to it",
+                _receiver.Name,
+                otherApp is not null ? $"{otherApp.DisplayName} was opened" : idleTimer ? "closed by the Chromecast after being idle" : "closed on the device");
+            await RevokeAccessTokenAsync().ConfigureAwait(false);
+            await DisconnectClientsAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handling the Jellyfin receiver closing on {Name}", _receiver.Name);
+        }
+    }
+
+    private async Task<bool> ReopenReadyScreenAsync()
+    {
+        var client = await EnsureConnectedAsync(CancellationToken.None).ConfigureAwait(false);
+        if (client is null || _connectSdkChannel is null)
+        {
+            return false;
+        }
+
+        var userId = _mintedTokenUserId != Guid.Empty ? _mintedTokenUserId : _lastControllingUserId;
+        var (accessToken, user) = await GetAccessTokenAsync(userId == Guid.Empty ? null : _userManager.GetUserById(userId), CancellationToken.None).ConfigureAwait(false);
+        if (accessToken is null || user is null)
+        {
+            return false;
+        }
+
+        var (transportId, _) = await EnsureReceiverAppAsync(client, CancellationToken.None).ConfigureAwait(false);
+        if (transportId is null)
+        {
+            return false;
+        }
+
+        await _connectSdkChannel.SendCommandAsync("Identify", user.Id, accessToken, _serverAddress, _receiver.Name, null, transportId).ConfigureAwait(false);
+
+        // Only the ready screen is up, so the plugin's own idle close applies.
+        _receiverHasItem = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Makes every Jellyfin app connected to this Chromecast let go of it. Clients only do that
+    /// when the remote player disappears from the server's session list (jellyfin-web
+    /// <c>sessionPlayer</c> <c>processUpdatedSessions</c> switches back to the local player), so the
+    /// session is ended; that disposes this controller, and the discovery manager registers the
+    /// Chromecast again a few seconds later (<c>OnSessionEnded</c>).
+    /// </summary>
+    private async Task DisconnectClientsAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            await _sessionManager.ReportSessionEnded(_session.Id).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not disconnect the Jellyfin apps from Chromecast {Name}", _receiver.Name);
+        }
     }
 
     /// <summary>
@@ -586,8 +753,14 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 return;
             }
 
-            await ping.ConfigureAwait(false);
+            var status = await ping.ConfigureAwait(false);
             Interlocked.Exchange(ref _missedKeepAlives, 0);
+
+            if (status?.Applications is { } apps && !apps.Any(a => a.TransportId == transportId) && _appTransportId == transportId && !_closingReceiver)
+            {
+                await OnReceiverClosedOnDeviceAsync(status).ConfigureAwait(false);
+                return;
+            }
 
             // Lets a waiting play request through if the receiver never reported the previous one.
             OnReceiverReported(string.Empty, Guid.Empty);
@@ -602,12 +775,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
             // Clients send nothing when they disconnect from a cast target, and this keep-alive
             // would otherwise hold an idle Jellyfin screen on the TV forever.
-            var idleFor = DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
+            var idleFor = DateTime.UtcNow - IdleSince;
             if (!_receiverHasItem && idleFor > IdleCloseAfter)
             {
-                _logger.LogInformation("Jellyfin receiver on {Name} has been idle for {IdleFor}, closing it", _receiver.Name, idleFor);
+                _logger.LogInformation("Jellyfin receiver on {Name} has been idle for {Minutes:0} minutes, closing it", _receiver.Name, idleFor.TotalMinutes);
                 MarkActivity();
                 await CloseReceiverAppAsync().ConfigureAwait(false);
+                await DisconnectClientsAsync().ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -863,6 +1037,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         _appTransportId = transportId;
         _receiverHasItem = true;
+        Interlocked.Exchange(ref _lastReceiverEventTicks, DateTime.UtcNow.Ticks);
         client.HeartbeatChannel.AdditionalDestinationId = transportId;
         StartAppKeepAlive(client, transportId);
         return (transportId, running is null);
@@ -1106,6 +1281,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             }
 
             await _connectSdkChannel.SendCommandAsync("Identify", user.Id, accessToken, _serverAddress, _receiver.Name, null, transportId).ConfigureAwait(false);
+            if (launched)
+            {
+                // Freshly opened on the ready screen: nothing is loaded, so the idle close applies.
+                _receiverHasItem = false;
+            }
         }
         catch (Exception ex)
         {
@@ -1261,6 +1441,19 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     }
 
     private async Task CloseReceiverAppCoreAsync()
+    {
+        _closingReceiver = true;
+        try
+        {
+            await CloseReceiverAppInnerAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _closingReceiver = false;
+        }
+    }
+
+    private async Task CloseReceiverAppInnerAsync()
     {
         var generation = Interlocked.Increment(ref _castGeneration);
         var client = _client;
@@ -1446,14 +1639,27 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 return;
             }
 
-            var (transportId, _) = await EnsureReceiverAppAsync(client, cancellationToken).ConfigureAwait(false);
+            var (transportId, launched) = await EnsureReceiverAppAsync(client, cancellationToken).ConfigureAwait(false);
             if (transportId is null)
             {
                 return;
             }
 
+            if (launched)
+            {
+                _receiverHasItem = false;
+            }
+
             // The receiver ignores this while it's playing something, so it's safe to forward always.
             await _connectSdkChannel.SendCommandAsync("DisplayContent", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, new DisplayContentOptions { ItemId = itemId }, transportId).ConfigureAwait(false);
+
+            // Ignored while playing, so don't arm the back-to-ready-screen timer then - it would go
+            // off mid-cast. (From the saffsd fork, d62d16e.)
+            if (_receiverHasItem)
+            {
+                return;
+            }
+
             _detailsShownAt = DateTime.UtcNow;
             _showingDetails = true;
         }
@@ -1619,17 +1825,16 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
-        if (status.Data is { ValueKind: JsonValueKind.Object } data
+        // Only a broadcast that actually reports the loaded item may change this: the receiver
+        // also blanks ItemId in its own volume broadcasts, which read as "nothing is loaded" let
+        // the idle checks treat a playing session as idle. (From the saffsd fork, d62d16e.)
+        if (status.Type != "playbackstop"
+            && status.Data is { ValueKind: JsonValueKind.Object } data
             && data.TryGetProperty("ItemId", out var itemId)
-            && itemId.ValueKind == JsonValueKind.String)
+            && itemId.ValueKind == JsonValueKind.String
+            && !string.IsNullOrEmpty(itemId.GetString()))
         {
-            _receiverHasItem = !string.IsNullOrEmpty(itemId.GetString());
-        }
-
-        if (status.Type == "playbackstop")
-        {
-            _receiverHasItem = false;
-            _ignoreNextStop = false;
+            _receiverHasItem = true;
         }
 
         var reportedItemId = Guid.Empty;
@@ -1640,10 +1845,31 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             Guid.TryParse(reportedItem.GetString(), out reportedItemId);
         }
 
-        OnReceiverReported(status.Type, reportedItemId);
+        if (status.Type == "playbackstop")
+        {
+            // A stop for the previous item can arrive after the next one has started.
+            if (StopsTheItemOnScreen(reportedItemId, _reportedItemId))
+            {
+                _receiverHasItem = false;
+            }
+
+            _ignoreNextStop = false;
+        }
+
+        if (reportedItemId != Guid.Empty)
+        {
+            _reportedItemId = reportedItemId;
+        }
+
+        Interlocked.Exchange(ref _lastReceiverEventTicks, DateTime.UtcNow.Ticks);
+        if (_receiverHasItem)
+        {
+            Interlocked.Exchange(ref _lastPlayingTicks, DateTime.UtcNow.Ticks);
+        }
 
         try
         {
+            OnReceiverReported(status.Type, reportedItemId);
             switch (status.Type)
             {
                 case "playbackstart":
@@ -1721,6 +1947,22 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         if (info is null)
         {
             return Task.CompletedTask;
+        }
+
+        // When an item plays to its end the receiver broadcasts playbackstop with ItemId blanked.
+        // Jellyfin's OnPlaybackStopped finds no item for an empty id and returns before clearing
+        // NowPlayingItem, leaving the session "playing" a finished item for good. Fall back to
+        // the item that was playing. (From the saffsd fork, 17fb3fd.)
+        if (info.ItemId == Guid.Empty)
+        {
+            var fallback = ResolveStoppedItemId(info.ItemId, _reportedItemId, _session.NowPlayingItem?.Id ?? Guid.Empty);
+            if (fallback == Guid.Empty)
+            {
+                return Task.CompletedTask;
+            }
+
+            info.ItemId = fallback;
+            info.MediaSourceId ??= fallback.ToString("N", CultureInfo.InvariantCulture);
         }
 
         return _sessionManager.OnPlaybackStopped(new PlaybackStopInfo
@@ -1964,16 +2206,72 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
     }
 
+    /// <summary>
+    /// Works out which item a receiver status refers to when the receiver left <c>ItemId</c> blank.
+    /// The receiver blanks it in the <c>playbackstop</c> broadcast it sends as a clip reaches its
+    /// end; without a fallback that stop is dropped and the session keeps reporting a finished item
+    /// as playing. Prefers the item the receiver was last seen playing, then the item the server
+    /// believes is on screen, then nothing (in which case the stop must be left alone).
+    /// </summary>
+    /// <param name="reported">The item id from the broadcast itself (empty when blanked).</param>
+    /// <param name="lastSeenPlaying">The last non-empty item id the receiver reported.</param>
+    /// <param name="sessionNowPlaying">The item the session currently reports as playing.</param>
+    /// <returns>The item the stop refers to, or <see cref="Guid.Empty"/> if it cannot be determined.</returns>
+    internal static Guid ResolveStoppedItemId(Guid reported, Guid lastSeenPlaying, Guid sessionNowPlaying)
+    {
+        if (reported != Guid.Empty)
+        {
+            return reported;
+        }
+
+        return lastSeenPlaying != Guid.Empty ? lastSeenPlaying : sessionNowPlaying;
+    }
+
+    /// <summary>
+    /// Whether a <c>playbackstop</c> broadcast means the item on screen has finished - as opposed
+    /// to being the previous item's stop arriving after the next one has already started, which is
+    /// what the receiver reports during a switch. Clearing the "has an item" flag for a late stop
+    /// marked a playing session idle, and the keep-alive then dropped the TV back to its ready
+    /// screen mid-cast.
+    /// </summary>
+    /// <param name="stopped">The item the stop named (empty when the receiver blanked it).</param>
+    /// <param name="current">The last item the receiver reported actually playing.</param>
+    /// <returns>True if the stop is about the item on screen.</returns>
+    internal static bool StopsTheItemOnScreen(Guid stopped, Guid current)
+    {
+        // A blank id is the receiver's own end-of-media stop, which does mean nothing is left.
+        if (stopped == Guid.Empty)
+        {
+            return true;
+        }
+
+        // Nothing known to be playing, so this stop cannot be contradicting a live item.
+        if (current == Guid.Empty)
+        {
+            return true;
+        }
+
+        return stopped == current;
+    }
+
     private void OnClientDisconnected(object? sender, EventArgs e)
     {
         _logger.LogInformation("Chromecast {Name} disconnected", _receiver.Name);
 
         var client = _client;
+        var receiverWasOpen = _appTransportId is not null;
         InvalidateConnection();
 
         if (client is not null)
         {
             client.Disconnected -= OnClientDisconnected;
+        }
+
+        // The device drops the connection when the receiver app stops (CLOSE from its transport).
+        if (receiverWasOpen && !_closingReceiver && !_disposed)
+        {
+            _ = Task.Run(() => OnReceiverClosedOnDeviceAsync(null));
+            return;
         }
 
         _ = RevokeAccessTokenAsync();
@@ -2041,3 +2339,55 @@ internal sealed class FlexibleGuidConverter : JsonConverter<Guid>
 
 /// <summary>The audio/subtitle tracks the receiver reported for an item.</summary>
 internal readonly record struct TrackState(Guid ItemId, string? MediaSourceId, int? Audio, int? Subtitle);
+
+/// <summary>
+/// Reads a JSON number into <see cref="long"/> (or null), rounding rather than failing when the
+/// value is fractional. The cast receiver's own clock arithmetic produces values like
+/// <c>116658329.99999999</c>; <c>System.Text.Json</c>'s built-in <c>long</c> converter rejects
+/// those outright, which fails the whole containing payload - so one fractional tick count would
+/// silently discard an entire status message (a <c>playbackstop</c> among them).
+/// </summary>
+internal sealed class LenientInt64Converter : JsonConverter<long>
+{
+    public override long Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return 0;
+        }
+
+        if (reader.TryGetInt64(out var exact))
+        {
+            return exact;
+        }
+
+        return reader.TryGetDouble(out var approximate) ? (long)Math.Round(approximate) : 0;
+    }
+
+    public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options)
+        => writer.WriteNumberValue(value);
+}
+
+/// <summary>
+/// The <see cref="int"/> counterpart of <see cref="LenientInt64Converter"/>; see that type for why.
+/// </summary>
+internal sealed class LenientInt32Converter : JsonConverter<int>
+{
+    public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return 0;
+        }
+
+        if (reader.TryGetInt32(out var exact))
+        {
+            return exact;
+        }
+
+        return reader.TryGetDouble(out var approximate) ? (int)Math.Round(approximate) : 0;
+    }
+
+    public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options)
+        => writer.WriteNumberValue(value);
+}

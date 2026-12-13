@@ -61,6 +61,12 @@
                         <div class="fieldDescription">Opens Jellyfin on the Chromecast as soon as you connect to it in a Jellyfin app, before you play anything. Jellyfin apps don't tell the server which device you picked, so with more than one Chromecast the plugin opens the one you used last; if that was the wrong one, it closes again as soon as you do anything on the right one.</div>
                     </div>
 
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="IdleCloseMinutes">Close when idle after (minutes)</label>
+                        <input id="IdleCloseMinutes" name="IdleCloseMinutes" type="number" is="emby-input" min="5" required />
+                        <div class="fieldDescription">How long Jellyfin stays open on the TV while nothing plays and you don't use it. After that it closes and connected Jellyfin apps are disconnected from the Chromecast. The Chromecast itself closes an idle app after about 5 minutes; until this time is up the plugin reopens it, which briefly shows the Chromecast's loading screen.</div>
+                    </div>
+
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input id="SkipSpeedTest" name="SkipSpeedTest" type="checkbox" is="emby-checkbox" />
@@ -224,6 +230,7 @@
                         page.querySelector('#DeviceNamePrefix').value = config.DeviceNamePrefix;
                         page.querySelector('#UseUnstableReceiver').checked = config.UseUnstableReceiver;
                         page.querySelector('#OpenReceiverOnConnect').checked = config.OpenReceiverOnConnect;
+                        page.querySelector('#IdleCloseMinutes').value = config.IdleCloseMinutes;
                         page.querySelector('#EnableDebugLogging').checked = config.EnableDebugLogging;
                         page.querySelector('#SkipSpeedTest').checked = config.SkipSpeedTest;
                         page.querySelector('#StreamingBitrateMbps').value = config.StreamingBitrateMbps;
@@ -241,6 +248,7 @@
                         config.DeviceNamePrefix = page.querySelector('#DeviceNamePrefix').value;
                         config.UseUnstableReceiver = page.querySelector('#UseUnstableReceiver').checked;
                         config.OpenReceiverOnConnect = page.querySelector('#OpenReceiverOnConnect').checked;
+                        config.IdleCloseMinutes = Math.max(5, Number(page.querySelector('#IdleCloseMinutes').value) || 15);
                         config.EnableDebugLogging = page.querySelector('#EnableDebugLogging').checked;
                         config.SkipSpeedTest = page.querySelector('#SkipSpeedTest').checked;
                         config.StreamingBitrateMbps = Number(page.querySelector('#StreamingBitrateMbps').value) || 20;
