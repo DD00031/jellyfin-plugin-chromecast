@@ -76,7 +76,7 @@ internal sealed class PlayRequestGate<TRequest>
             }
 
             var stalled = now - _loadingSince >= _timeout;
-            var failed = type is "error" or "connectionerror";
+            var failed = type is "error" or "connectionerror" or "playbackerror";
             var loaded = itemId == _loadingItemId && type is "playbackstart" or "playbackprogress" or "playstatechange";
             if (!stalled && !failed && !loaded)
             {

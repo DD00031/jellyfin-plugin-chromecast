@@ -64,10 +64,14 @@ public sealed class SubtitlePrefetcher : IDisposable
     /// </summary>
     /// <param name="itemId">The item.</param>
     /// <param name="delay">How long to wait before starting.</param>
+    /// <param name="urgent">The item is starting now: don't wait for another item's extraction.</param>
     /// <param name="cancellationToken">Cancels the extraction (used when the user only looked at the item and moved on).</param>
-    public void Prefetch(Guid itemId, TimeSpan delay = default, CancellationToken cancellationToken = default)
+    public void Prefetch(Guid itemId, TimeSpan delay = default, bool urgent = false, CancellationToken cancellationToken = default)
     {
-        if (itemId == Guid.Empty || !_pending.TryAdd(itemId, 0))
+        // An urgent request also goes ahead when the item is already waiting its turn. Starting
+        // twice is harmless: the server runs one extraction per file and then uses its cache.
+        var added = itemId != Guid.Empty && _pending.TryAdd(itemId, 0);
+        if (itemId == Guid.Empty || (!added && !urgent))
         {
             return;
         }
@@ -81,19 +85,22 @@ public sealed class SubtitlePrefetcher : IDisposable
                     await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 }
 
-                await PrefetchAsync(itemId, cancellationToken).ConfigureAwait(false);
+                await PrefetchAsync(itemId, urgent, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
             }
             finally
             {
-                _pending.TryRemove(itemId, out _);
+                if (added)
+                {
+                    _pending.TryRemove(itemId, out _);
+                }
             }
         });
     }
 
-    private async Task PrefetchAsync(Guid itemId, CancellationToken cancellationToken)
+    private async Task PrefetchAsync(Guid itemId, bool urgent, CancellationToken cancellationToken)
     {
         try
         {
@@ -113,7 +120,11 @@ public sealed class SubtitlePrefetcher : IDisposable
                 return;
             }
 
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!urgent)
+            {
+                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             try
             {
                 var stopwatch = Stopwatch.StartNew();
@@ -134,7 +145,10 @@ public sealed class SubtitlePrefetcher : IDisposable
             }
             finally
             {
-                _gate.Release();
+                if (!urgent)
+                {
+                    _gate.Release();
+                }
             }
         }
         catch (OperationCanceledException)
@@ -165,22 +179,8 @@ internal sealed class PlayQueue
         _items.AddRange(items);
     }
 
-    /// <summary>Adds items at the end (PlayLast).</summary>
+    /// <summary>Adds items at the end (PlayLast, and PlayNext: the receiver treats both the same).</summary>
     public void Append(IEnumerable<Guid> items) => _items.AddRange(items);
-
-    /// <summary>Adds items right after the current one (PlayNext).</summary>
-    public void InsertAfter(Guid current, IEnumerable<Guid> items)
-    {
-        var index = _items.IndexOf(current);
-        if (index < 0)
-        {
-            _items.AddRange(items);
-        }
-        else
-        {
-            _items.InsertRange(index + 1, items);
-        }
-    }
 
     /// <summary>The item after <paramref name="current"/>, if any.</summary>
     public Guid? NextAfter(Guid current)

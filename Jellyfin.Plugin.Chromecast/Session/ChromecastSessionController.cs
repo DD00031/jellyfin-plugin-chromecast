@@ -13,6 +13,7 @@ using Jellyfin.Plugin.Chromecast.Cast;
 using Jellyfin.Plugin.Chromecast.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
@@ -185,6 +186,19 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private Guid _explicitStartItemId;
     private Guid _startedItemId;
     private readonly PlayQueue _queue = new();
+
+    /// <summary>Keeps the ready screen from covering a video that is being replaced by another.</summary>
+    private readonly ReadyScreenHold _readyScreenHold = new();
+
+    /// <summary>
+    /// The track change whose stream reload hasn't started playing yet, and how often it may still
+    /// be sent again. The receiver asks for the new stream at its current position without
+    /// rounding it (<c>getCurrentPositionTicks</c>), and the server rejects a fractional position
+    /// with a 400 - about one time in eight. The position moves on, so trying again works.
+    /// </summary>
+    private StreamReload? _streamReload;
+
+    private const int StreamReloadRetries = 4;
 
     // Subtitle extraction started for an item page the user is looking at (DisplayContent);
     // cancelled when they open another item instead of playing this one.
@@ -765,6 +779,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             // Lets a waiting play request through if the receiver never reported the previous one.
             OnReceiverReported(string.Empty, Guid.Empty);
 
+            if (_readyScreenHold.TryExpire(DateTime.UtcNow))
+            {
+                await SetRepeatModeAsync("RepeatNone").ConfigureAwait(false);
+            }
+
             // Clients don't say when an item page is left, so the mirrored details would stay
             // on the TV indefinitely; go back to the ready screen after a while instead.
             if (_showingDetails && !_receiverHasItem && DateTime.UtcNow - _detailsShownAt > DetailsScreenTime)
@@ -868,6 +887,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
     private void ForgetPlayRequests()
     {
+        _streamReload = null;
         _playGate.Clear();
         lock (_tracksLock)
         {
@@ -904,11 +924,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             // Item pages only once the user stays on one, so scrolling through doesn't read files.
             if (browsing)
             {
-                _subtitlePrefetcher.Prefetch(itemId, BrowsePrefetchDelay, _browsePrefetchCts.Token);
+                _subtitlePrefetcher.Prefetch(itemId, BrowsePrefetchDelay, cancellationToken: _browsePrefetchCts.Token);
             }
             else
             {
-                _subtitlePrefetcher.Prefetch(itemId);
+                _subtitlePrefetcher.Prefetch(itemId, urgent: true);
             }
         }
     }
@@ -951,7 +971,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             await _connectSdkChannel.SendCommandAsync("Identify", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, null, transportId).ConfigureAwait(false);
         }
 
+        _streamReload = null;
         var options = BuildPlayNowOptions(items, command);
+        var queue = GetReceiverQueue(items, controllingUser);
+        if (!launched)
+        {
+            await HoldReadyScreenAsync().ConfigureAwait(false);
+        }
 
         // The tracks of this item are the caller's choice (or the server's default), not
         // something to carry over from whatever played before.
@@ -961,7 +987,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _carryFrom = null;
             _explicitStartItemId = items[GetStartIndex(command, items.Count)].Id;
             _startedItemId = Guid.Empty;
-            _queue.Reset(items.Select(i => i.Id));
+            _queue.Reset(queue);
         }
 
         await _connectSdkChannel.SendCommandAsync("PlayNow", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, options, transportId).ConfigureAwait(false);
@@ -1028,6 +1054,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         if (running is null)
         {
+            _readyScreenHold.End();
             _logger.LogInformation("Launched the Jellyfin receiver on {Name}", _receiver.Name);
         }
         else
@@ -1066,14 +1093,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         lock (_tracksLock)
         {
-            if (command.PlayCommand == PlayCommand.PlayNext)
-            {
-                _queue.InsertAfter(_tracks.ItemId, items.Select(i => i.Id));
-            }
-            else
-            {
-                _queue.Append(items.Select(i => i.Id));
-            }
+            // The receiver adds PlayNext items at the end of its queue as well.
+            _queue.Append(items.Select(i => i.Id));
         }
 
         var options = BuildPlayNowOptions(items, command);
@@ -1138,6 +1159,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     }
 
                     ForgetPlayRequests();
+                    await ReleaseReadyScreenAsync().ConfigureAwait(false);
                     await SendReceiverCommandAsync("Stop", null).ConfigureAwait(false);
                     break;
                 case PlaystateCommand.Pause:
@@ -1153,6 +1175,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     await SendReceiverCommandAsync("Seek", new SeekOptions { Position = (command.SeekPositionTicks ?? 0) / 10_000_000d }).ConfigureAwait(false);
                     break;
                 case PlaystateCommand.NextTrack:
+                    await PrepareNextTrackAsync().ConfigureAwait(false);
                     await SendReceiverCommandAsync("NextTrack", null).ConfigureAwait(false);
                     break;
                 case PlaystateCommand.PreviousTrack:
@@ -1540,7 +1563,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             if (command.Arguments.TryGetValue("Index", out var indexStr) && int.TryParse(indexStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index))
             {
                 var receiverCommand = command.Name == GeneralCommandType.SetSubtitleStreamIndex ? "SetSubtitleStreamIndex" : "SetAudioStreamIndex";
-                return SendReceiverCommandAsync(receiverCommand, new SetIndexOptions { Index = index });
+                return ChangeTrackAsync(receiverCommand, index);
             }
 
             return Task.CompletedTask;
@@ -1582,6 +1605,132 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             default:
                 return Task.CompletedTask;
         }
+    }
+
+    private async Task ChangeTrackAsync(string receiverCommand, int index)
+    {
+        TrackState current;
+        lock (_tracksLock)
+        {
+            current = _tracks;
+        }
+
+        // Another audio track always reloads the stream; a subtitle only when one is burned in.
+        // (A hold without a reload would last until its limit, and could repeat a movie that
+        // ends in that time.)
+        if (receiverCommand == "SetAudioStreamIndex"
+            || SubtitleChangeReloads(current.Subtitle, index, GetMediaStreams(current.ItemId, current.MediaSourceId)))
+        {
+            _streamReload = new StreamReload(receiverCommand, index, StreamReloadRetries);
+            await HoldReadyScreenAsync().ConfigureAwait(false);
+        }
+
+        await SendReceiverCommandAsync(receiverCommand, new SetIndexOptions { Index = index }).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends a track change again after the receiver failed to load its stream.</summary>
+    /// <returns>Whether it was sent again; false when there is none or it keeps failing.</returns>
+    private async Task<bool> RetryStreamReloadAsync()
+    {
+        if (_streamReload is not { RetriesLeft: > 0 } failed)
+        {
+            return false;
+        }
+
+        var retry = failed with { RetriesLeft = failed.RetriesLeft - 1 };
+        _streamReload = retry;
+        await Task.Delay(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+
+        // Unless something else was started or stopped in the meantime.
+        if (ReferenceEquals(_streamReload, retry))
+        {
+            _logger.LogInformation("{Name} could not reload the stream for the track change, trying again", _receiver.Name);
+            await SendReceiverCommandAsync(retry.Command, new SetIndexOptions { Index = retry.Index }).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether switching between these subtitle tracks makes the receiver reload the stream: text
+    /// subtitles are separate files it can just show or hide, image subtitles are burned in.
+    /// </summary>
+    internal static bool SubtitleChangeReloads(int? from, int to, IReadOnlyList<MediaStream> streams)
+        => streams.Any(s => s.Type == MediaStreamType.Subtitle && (s.Index == from || s.Index == to) && !s.IsTextSubtitleStream);
+
+    private Task SetRepeatModeAsync(string mode)
+        => SendReceiverCommandAsync("SetRepeatMode", new SetRepeatModeOptions { RepeatMode = mode });
+
+    /// <summary>
+    /// Call right before a command that replaces the stream that is playing; see
+    /// <see cref="ReadyScreenHold"/>.
+    /// </summary>
+    private Task HoldReadyScreenAsync()
+    {
+        _readyScreenHold.Begin(DateTime.UtcNow);
+        return SetRepeatModeAsync("RepeatAll");
+    }
+
+    private Task ReleaseReadyScreenAsync()
+        => _readyScreenHold.End() ? SetRepeatModeAsync("RepeatNone") : Task.CompletedTask;
+
+    /// <summary>
+    /// The next item is loaded with whatever tracks are remembered for it at that moment, so set
+    /// those first, and start on its subtitles.
+    /// </summary>
+    private async Task PrepareNextTrackAsync()
+    {
+        TrackState current;
+        Guid? next;
+        lock (_tracksLock)
+        {
+            current = _tracks;
+            next = _queue.NextAfter(current.ItemId);
+        }
+
+        // Nothing follows: the receiver ignores NextTrack.
+        if (next is not { } nextItemId)
+        {
+            return;
+        }
+
+        _streamReload = null;
+        RememberTracksForNextItem(current, nextItemId);
+        _subtitlePrefetcher.Prefetch(nextItemId, urgent: true);
+        await HoldReadyScreenAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The queue the receiver will have after a PlayNow with these items. Given a single episode
+    /// it adds the episodes after it by itself (<c>translateRequestedItems</c>) when the user has
+    /// "play next episode automatically" on.
+    /// </summary>
+    private List<Guid> GetReceiverQueue(List<BaseItemDto> items, User user)
+    {
+        var queue = items.Select(i => i.Id).ToList();
+        try
+        {
+            if (queue.Count == 1
+                && user.EnableNextEpisodeAutoPlay
+                && _libraryManager.GetItemById(queue[0]) is Episode { Series: { } series })
+            {
+                var episodes = series.GetEpisodes(user, new DtoOptions(false) { EnableImages = false }, false)
+                    .Where(e => !e.IsVirtualItem)
+                    .Select(e => e.Id)
+                    .SkipWhile(id => id != queue[0])
+                    .ToList();
+                if (episodes.Count > 0)
+                {
+                    return episodes;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not determine which episodes follow on Chromecast {Name}", _receiver.Name);
+        }
+
+        return queue;
     }
 
     private async Task SetVolumeAsync(ChromecastClient client, Func<Task> change)
@@ -1873,6 +2022,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             switch (status.Type)
             {
                 case "playbackstart":
+                    _readyScreenHold.PlaybackStarted(DateTime.UtcNow);
+                    _streamReload = null;
                     await HandlePlaybackStartAsync(status.Data).ConfigureAwait(false);
                     break;
                 case "playbackprogress":
@@ -1891,11 +2042,32 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     // advancing. Token revocation now only happens on an explicit user Stop
                     // command, a CastV2 disconnect, or this controller being disposed - see
                     // RevokeAccessTokenAsync's other call sites.
+                    await HoldReadyScreenBetweenItemsAsync().ConfigureAwait(false);
                     await HandlePlaybackStopAsync(status.Data).ConfigureAwait(false);
                     break;
                 case "error":
                 case "connectionerror":
+                case "playbackerror":
+                    // A failed PlaybackInfo request is reported as a connectionerror and then a
+                    // playbackerror; the second one counts.
+                    var reloading = _streamReload is not null;
+                    if (reloading && (status.Type == "connectionerror" || await RetryStreamReloadAsync().ConfigureAwait(false)))
+                    {
+                        break;
+                    }
+
+                    _streamReload = null;
                     _logger.LogWarning("Chromecast receiver reported an error: {Message}", status.Message);
+                    if (_readyScreenHold.End())
+                    {
+                        await SetRepeatModeAsync("RepeatNone").ConfigureAwait(false);
+                        if (!reloading)
+                        {
+                            // The receiver would otherwise stay on its loading screen.
+                            await SendReceiverCommandAsync("Identify", null).ConfigureAwait(false);
+                        }
+                    }
+
                     NotifyUser(_lastControllingUserId, $"{DisplayName} couldn't play this.");
                     break;
             }
@@ -1904,6 +2076,22 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         {
             _logger.LogError(ex, "Error handling Chromecast receiver status message ({Type})", status.Type);
         }
+    }
+
+    /// <summary>
+    /// An item ended and the receiver moves on to the next by itself. It shows its ready screen
+    /// once its "stopped" report (sent right after this broadcast) completes, if the item it has
+    /// moved on to is the last one.
+    /// </summary>
+    private Task HoldReadyScreenBetweenItemsAsync()
+    {
+        bool movingOn;
+        lock (_tracksLock)
+        {
+            movingOn = _queue.NextAfter(_tracks.ItemId) is not null;
+        }
+
+        return movingOn ? HoldReadyScreenAsync() : Task.CompletedTask;
     }
 
     private Task HandlePlaybackStartAsync(JsonElement? data)
@@ -1993,6 +2181,8 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         TrackState? carry = null;
         Guid? upNext = null;
+        (TrackState Tracks, Guid Next)? changed = null;
+        var movedOn = false;
         var current = new TrackState(info.ItemId, info.MediaSourceId, info.AudioStreamIndex, info.SubtitleStreamIndex);
         lock (_tracksLock)
         {
@@ -2008,6 +2198,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 else if (_tracks.ItemId != Guid.Empty)
                 {
                     _carryFrom = _tracks;
+                    movedOn = true;
                 }
 
                 _tracks = current;
@@ -2016,12 +2207,18 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             {
                 // When an item ends the receiver clears its track state and still sends a last
                 // report for it without indices; that must not erase the user's choice.
+                var before = _tracks;
                 _tracks = _tracks with
                 {
                     MediaSourceId = info.MediaSourceId ?? _tracks.MediaSourceId,
                     Audio = info.AudioStreamIndex ?? _tracks.Audio,
                     Subtitle = info.SubtitleStreamIndex ?? _tracks.Subtitle
                 };
+
+                if (_tracks != before && _queue.NextAfter(info.ItemId) is { } following)
+                {
+                    changed = (_tracks, following);
+                }
             }
 
             if (started)
@@ -2043,6 +2240,16 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         if (carry is { } previous)
         {
             _ = CarryTracksOverAsync(previous, current);
+        }
+
+        if (changed is { } change)
+        {
+            RememberTracksForNextItem(change.Tracks, change.Next);
+        }
+
+        if (movedOn)
+        {
+            _subtitlePrefetcher.Prefetch(info.ItemId, urgent: true);
         }
 
         if (upNext is { } next)
@@ -2167,7 +2374,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     _logger.LogInformation("Reloading the stream on {Name} so it loads the subtitle tracks", _receiver.Name);
                 }
 
-                await SendReceiverCommandAsync("SetAudioStreamIndex", new SetIndexOptions { Index = audioIndex.Value }).ConfigureAwait(false);
+                await ChangeTrackAsync("SetAudioStreamIndex", audioIndex.Value).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -2336,6 +2543,9 @@ internal sealed class FlexibleGuidConverter : JsonConverter<Guid>
         writer.WriteStringValue(value.ToString());
     }
 }
+
+/// <summary>A track change that makes the receiver reload the stream.</summary>
+internal sealed record StreamReload(string Command, int Index, int RetriesLeft);
 
 /// <summary>The audio/subtitle tracks the receiver reported for an item.</summary>
 internal readonly record struct TrackState(Guid ItemId, string? MediaSourceId, int? Audio, int? Subtitle);

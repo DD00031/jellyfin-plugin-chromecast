@@ -120,3 +120,16 @@ public sealed class SetIndexOptions
     [JsonPropertyName("index")]
     public int Index { get; set; }
 }
+
+/// <summary>
+/// The options payload for the "SetRepeatMode" receiver command. Matches the receiver's
+/// <c>SetRepeatModeRequest</c> interface, which uses PascalCase.
+/// </summary>
+public sealed class SetRepeatModeOptions
+{
+    /// <summary>
+    /// Gets or sets the repeat mode: RepeatNone, RepeatAll or RepeatOne.
+    /// </summary>
+    [JsonPropertyName("RepeatMode")]
+    public string RepeatMode { get; set; } = "RepeatNone";
+}

@@ -56,6 +56,7 @@ public class PlayRequestGateTests
     [Theory]
     [InlineData("error")]
     [InlineData("connectionerror")]
+    [InlineData("playbackerror")]
     public void AnErrorOpensTheGate(string type)
     {
         var gate = NewGate();

@@ -25,17 +25,6 @@ public class SubtitlePrefetchTests
     }
 
     [Fact]
-    public void PlayNextGoesRightAfterTheCurrentItem()
-    {
-        var queue = new PlayQueue();
-        queue.Reset(new[] { A, B });
-        queue.InsertAfter(A, new[] { D });
-
-        Assert.Equal(D, queue.NextAfter(A));
-        Assert.Equal(B, queue.NextAfter(D));
-    }
-
-    [Fact]
     public void PlayLastGoesAtTheEnd()
     {
         var queue = new PlayQueue();

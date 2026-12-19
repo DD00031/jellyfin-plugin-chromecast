@@ -211,6 +211,7 @@ Jellyfin.Plugin.Chromecast/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
     TrackCarryOver.cs                         - matching audio/subtitle tracks for the next item (pure, unit-tested)
+    ReadyScreenHold.cs                        - keeps the ready screen off a video being replaced (pure, unit-tested)
     SubtitlePrefetcher.cs                     - has the server extract embedded subtitles early; PlayQueue
     ChromecastSessionController.cs            - ISessionController: Jellyfin commands -> connectsdk commands,
                                                  connectsdk status -> Jellyfin session state
@@ -1128,6 +1129,62 @@ receiver's transcoding profiles; not seen here), clearing the receiver's own stu
 end of an item (`f8ac8ba`; seen here too - the receiver never reports that stop, Jellyfin's
 inactive-session check clears it after ~5 minutes) and stopping the outgoing item before a new
 PlayNow (`f8ac8ba`, workaround for the receiver's ready screen covering the video).
+
+### RESOLVED (2026-12-19, 0.1.7.5): ready screen over the next episode, its subtitles still late
+
+Reported on 0.1.7.4: after skipping to the next episode (a) its subtitles still only appeared once
+the transcode was done, and (b) it played briefly, then the TV went back to the "ready to cast"
+screen while the sound kept playing; only stopping and casting again fixed it.
+
+**(a) The plugin didn't know the queue.** Clients cast one episode, and it is the *receiver* that
+adds the following ones (`translateRequestedItems` in its `helpers.ts`, when the user has
+`EnableNextEpisodeAutoPlay`; the server's own expansion in `SessionManager.SendPlayCommand` uses the
+target session's user, which is empty here). So `PlayQueue` had one item, there was never a "next",
+and neither the next-item extraction nor the remembered tracks of 0.1.7.3 ever ran for a normal
+episode cast (its tests cast several items at once). `GetReceiverQueue` now mirrors that expansion.
+Further: the next item's remembered tracks are also set whenever the current tracks change and right
+before forwarding `NextTrack` (not only 20 s in); the item being started is extracted without
+waiting for another item's extraction (`urgent`); and `PlayNext` is appended to `PlayQueue`, because
+the receiver enqueues `PlayNext` at the end just like `PlayLast`.
+
+**(b) The receiver's ready screen covers a playing video.** Its CSS hides `#video-player` in the
+Waiting and Details states, and `PlaybackManager.onStop()` switches to Waiting whenever **nothing
+follows in its queue**. When a stream is *replaced*, that runs late: from CAF's `ABORT` during the
+`load()` of a reload (`SetAudioStreamIndex`, a burned-in subtitle), or after the HTTP "stopped"
+report of the old item completes (1.6 s when the server has to kill a transcode) for NextTrack, an
+item ending by itself and PlayNow over something playing. By then the new stream is already set up,
+and nothing leaves Waiting except another load. The plugin triggered it itself: without remembered
+tracks (a), the 0.1.7.3 carry-over reloaded the stream 1.5 s into the new episode. Only visible when
+the new item is the last in the queue. Stable v1.3.2 and unstable have the same code (its commit
+`915a3f5` only fixes the `INTERRUPTED` case).
+
+Fix: `ReadyScreenHold` (pure, unit-tested). With repeat mode `RepeatAll` the receiver always has a
+next item, so the plugin sends `SetRepeatMode RepeatAll` right before anything that replaces the
+stream (and on a `playbackstop` with a next item), and `RepeatNone` 8 s after `playbackstart` (from
+the 5 s keep-alive tick), on Stop, on an error, or after 60 s. Don't start a hold without a switch
+following: an item ending during one starts over. Hence the "does this subtitle change reload"
+check, and no hold for a NextTrack with nothing next.
+
+How to see (b) without looking at the TV: going to Waiting makes the receiver request a random
+backdrop (`GET /Items?...sortBy=Random`), so with HTTP request logging on, such a request between
+two items or during a reload is the bug.
+
+**Also found:** the receiver asks for a reloaded stream at an unrounded position
+(`getCurrentPositionTicks`), and the server answers a fractional `StartTimeTicks` with 400
+("connectionerror" + "playbackerror"), so about 1 in 8 audio track switches failed. The plugin now
+sends the switch again (up to 4 times; the position moves on). `playbackerror` was not handled at
+all before; it now notifies the user like the other errors.
+
+Verified on the 12.4 test server and Eettafel TV with `rclone nfsmount --bwlimit 25M` (no FUSE
+needed; serves as a stand-in for the user's Proton Drive mount): the first episode's extraction took
+126 s and its `.vtt` 118 s; the next episode was extracted meanwhile and had its `.vtt` in 6 ms, on
+the right track although "off" was remembered for it. No backdrop request at a natural advance, a
+skip after 12 s, the carry-over reload (with "remember subtitles" off), an audio switch or PlayNow
+over a playing item, all ending on the last episode; the ready screen still appears when the last
+episode ends. **Still slow:** the subtitles of the *first* episode of a session (unless its page was
+open for a while before), and skipping before the next episode's extraction is done. That needs the
+whole file read; only the extraction of already-read parts (ffmpeg writes the `.srt` as it goes)
+could avoid it.
 
 ### Still open
 
