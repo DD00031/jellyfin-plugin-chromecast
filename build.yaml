@@ -1,7 +1,7 @@
 ---
 name: "Chromecast"
 guid: "06afff54-6a74-4e08-9d50-9fa63803c73d"
-version: "0.1.7.4"
+version: "0.1.7.5"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DD00031"
@@ -17,6 +17,8 @@ category: "General"
 artifacts:
 - "Jellyfin.Plugin.Chromecast.dll"
 changelog: >
+  0.1.7.5: Fixes the ready-to-cast screen covering the next episode while its sound keeps playing. The next episode's subtitles and track choice are now prepared while the current one plays, also when you cast a single episode. Switching audio tracks no longer fails now and then.
+
   0.1.7.4: Jellyfin now stays open on the Chromecast while idle for a configurable time (new setting "Close when idle after", default 15 minutes); the Chromecast itself closes it after 5 idle minutes, and the plugin reopens it until then. When Jellyfin closes on the TV (idle time up, something else cast, closed on the TV), Jellyfin apps now show the Chromecast as disconnected. Fixed a crash of the whole Jellyfin server when a connected Chromecast went away. Fixed status updates being ignored or misread (fractional positions, volume changes, a video playing to its end). Fixes from the saffsd fork by Marco Lui.
 
   0.1.7.3: Subtitles that are inside the video file no longer take a minute or more to appear: the plugin has the server prepare them before the Chromecast asks for them (when you press Play, when an item page stays open, and for the next episode while the current one plays). Fixes the next episode sometimes showing no subtitles even though they were switched on; the next episode now starts on the subtitle and audio track you were using.

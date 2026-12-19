@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.7.5",
+        "changelog": "Fixes the ready-to-cast screen covering the next episode while its sound keeps playing. The next episode's subtitles and track choice are now prepared while the current one plays, also when you cast a single episode. Switching audio tracks no longer fails now and then.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.7.5/Jellyfin.Plugin.Chromecast_0.1.7.5.zip",
+        "checksum": "634a9cd920780337f46465757e9cbb41",
+        "timestamp": "2026-12-19T19:50:09.0000000Z"
+      },
+      {
         "version": "0.1.7.4",
         "changelog": "Jellyfin now stays open on the Chromecast while idle for a configurable time (new setting \"Close when idle after\", default 15 minutes); the Chromecast itself closes it after 5 idle minutes, and the plugin reopens it until then. When Jellyfin closes on the TV (idle time up, something else cast, closed on the TV), Jellyfin apps now show the Chromecast as disconnected. Fixed a crash of the whole Jellyfin server when a connected Chromecast went away. Fixed status updates being ignored or misread (fractional positions, volume changes, a video playing to its end). Fixes from the saffsd fork by Marco Lui.",
         "targetAbi": "12.0.0.0",
