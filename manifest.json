@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.8.0",
+        "changelog": "Fixed: since 0.1.7.5, stopping a video halfway and then playing or opening something else could erase its resume point. New: cast as another user. Tick users in the plugin settings and each gets an extra entry per Chromecast in the cast menu; what you play there uses their progress and watch history instead of yours. New: subtitle timing. The subtitle menu of the remote control can show subtitles earlier or later while casting (text subtitles only). Fixed: a stopped video could keep showing as playing in the app.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.8.0/Jellyfin.Plugin.Chromecast_0.1.8.0.zip",
+        "checksum": "9ff328c4a320d9483e7e6f1bc2c1f08f",
+        "timestamp": "2026-12-23T17:48:18.0000000Z"
+      },
+      {
         "version": "0.1.7.5",
         "changelog": "Fixes the ready-to-cast screen covering the next episode while its sound keeps playing. The next episode's subtitles and track choice are now prepared while the current one plays, also when you cast a single episode. Switching audio tracks no longer fails now and then.",
         "targetAbi": "12.0.0.0",
