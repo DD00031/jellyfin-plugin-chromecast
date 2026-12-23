@@ -6,7 +6,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Chromecast.Configuration;
 using Jellyfin.Plugin.Chromecast.Session;
 using MediaBrowser.Controller;
@@ -204,6 +206,86 @@ public sealed class ChromecastDiscoveryManager : IDisposable
                 session.DeviceName = GetDisplayName(controller.ReceiverName, session.DeviceId);
             }
         }
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var receiver in _receivers.Values)
+            {
+                await _addDeviceLock.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var deviceId = GetStableDeviceId(receiver);
+                    await SyncCastAsEntriesAsync(deviceId, GetDisplayName(receiver.Name, deviceId), receiver.DeviceUri.Host).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error updating the users to cast as on {Name}", receiver.Name);
+                }
+                finally
+                {
+                    _addDeviceLock.Release();
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// Adds, renames and removes a Chromecast's extra cast menu entries, one per user chosen under
+    /// "Cast as another user" (see <see cref="CastAsUserController"/>).
+    /// </summary>
+    private async Task SyncCastAsEntriesAsync(string deviceId, string displayName, string host)
+    {
+        var users = (GetConfig().CastAsUserIds ?? [])
+            .Distinct()
+            .Select(id => id == Guid.Empty ? null : _userManager.GetUserById(id))
+            .Where(u => u is not null && !u.HasPermission(PermissionKind.IsDisabled))
+            .ToDictionary(u => u!.Id, u => u!);
+
+        foreach (var session in _sessionManager.Sessions.ToList())
+        {
+            var entry = session.SessionControllers.OfType<CastAsUserController>().FirstOrDefault();
+            if (entry is null || !string.Equals(entry.ChromecastDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (users.Remove(entry.UserId, out var user))
+            {
+                session.UserName = user.Username;
+                session.DeviceName = $"{displayName} ({user.Username})";
+            }
+            else
+            {
+                await EndCastAsEntryAsync(_sessionManager, entry).ConfigureAwait(false);
+            }
+        }
+
+        foreach (var user in users.Values)
+        {
+            // Created without a user, who is filled in right after: creating it as the user would
+            // mark them as just active and log "is online" in the dashboard at every server start.
+            // The server files a session under the user it was created with, hence EndCastAsEntryAsync.
+            var session = await _sessionManager
+                .LogSessionActivity("Chromecast", _appHost.ApplicationVersionString, $"{deviceId}-as-{user.Id:N}", $"{displayName} ({user.Username})", host, null)
+                .ConfigureAwait(false);
+            session.UserId = user.Id;
+            session.UserName = user.Username;
+
+            // Only now does it have a controller, so it was never usable without its owner.
+            session.AddController(new CastAsUserController(session, deviceId, user.Id, _sessionManager));
+            _sessionManager.ReportCapabilities(session.Id, session.Id, CreateCapabilities());
+            _logger.LogInformation("Added {Name} to the cast menu for casting as {User}", session.DeviceName, user.Username);
+        }
+    }
+
+    /// <summary>Removes an entry, filed by the server under the empty user it was created with.</summary>
+    internal static async Task EndCastAsEntryAsync(ISessionManager sessionManager, CastAsUserController entry)
+    {
+        CastAsUserController.Mirror(null, entry.Session);
+        entry.Session.SessionControllers = [];
+        entry.Session.UserId = Guid.Empty;
+        entry.Session.UserName = null;
+        await sessionManager.ReportSessionEnded(entry.Session.Id).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -277,10 +359,13 @@ public sealed class ChromecastDiscoveryManager : IDisposable
                 // clear any stale flag now that it has responded again.
                 controller.UpdateReceiver(receiver);
                 existing!.DeviceName = GetDisplayName(receiver.Name, deviceId);
-                return;
+            }
+            else
+            {
+                await AddDeviceAsync(receiver, deviceId).ConfigureAwait(false);
             }
 
-            await AddDeviceAsync(receiver, deviceId).ConfigureAwait(false);
+            await SyncCastAsEntriesAsync(deviceId, GetDisplayName(receiver.Name, deviceId), receiver.DeviceUri.Host).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -317,7 +402,13 @@ public sealed class ChromecastDiscoveryManager : IDisposable
 
         sessionInfo.AddController(controller);
 
-        _sessionManager.ReportCapabilities(sessionInfo.Id, sessionInfo.Id, new ClientCapabilities
+        _sessionManager.ReportCapabilities(sessionInfo.Id, sessionInfo.Id, CreateCapabilities());
+
+        _logger.LogInformation("Chromecast session created for {Name} ({Model}) at {Uri}", receiver.Name, receiver.Model, receiver.DeviceUri);
+    }
+
+    private static ClientCapabilities CreateCapabilities()
+        => new()
         {
             PlayableMediaTypes = new[] { MediaType.Video, MediaType.Audio },
             // Clients only show track pickers for commands listed here: jellyfin-web's item
@@ -342,10 +433,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
                 GeneralCommandType.SetVolume
             },
             SupportsMediaControl = true
-        });
-
-        _logger.LogInformation("Chromecast session created for {Name} ({Model}) at {Uri}", receiver.Name, receiver.Model, receiver.DeviceUri);
-    }
+        };
 
     private string GetServerAddress(ChromecastReceiver receiver)
     {

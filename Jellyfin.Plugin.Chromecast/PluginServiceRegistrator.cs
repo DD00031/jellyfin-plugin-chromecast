@@ -3,6 +3,7 @@ using Jellyfin.Plugin.Chromecast.Session;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.Chromecast;
@@ -18,5 +19,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddHostedService<ChromecastHost>();
         serviceCollection.AddSingleton<IWebSocketListener, RemoteControlListener>();
+        serviceCollection.AddSingleton<IStartupFilter, SubtitleTimingFilter>();
+        serviceCollection.AddSingleton<IStartupFilter, ReceiverReportFilter>();
     }
 }

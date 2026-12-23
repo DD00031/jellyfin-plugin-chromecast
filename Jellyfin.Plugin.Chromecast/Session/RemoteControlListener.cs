@@ -113,6 +113,15 @@ public sealed class RemoteControlListener : IWebSocketListener
                     {
                         controller.AddViewer(userId);
                     }
+
+                    // The same for entries that cast as someone else, if this user may use them.
+                    if (user.HasPermission(PermissionKind.EnableRemoteControlOfOtherUsers))
+                    {
+                        foreach (var controller in GetControllers())
+                        {
+                            controller.AddCastAsViewer(userId);
+                        }
+                    }
                 }
 
                 _ = ConfirmRemoteControlAsync(connection, _subscriptions.SessionsStarted(connection), userId);

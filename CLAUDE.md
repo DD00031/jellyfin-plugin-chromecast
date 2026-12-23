@@ -211,6 +211,9 @@ Jellyfin.Plugin.Chromecast/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
     TrackCarryOver.cs                         - matching audio/subtitle tracks for the next item (pure, unit-tested)
+    CastAsUserController.cs                   - extra cast menu entry per user ("Eettafel TV (Mom)")
+    SubtitleTiming.cs, SubtitleTimingFilter.cs - timing choices in the subtitle menu; shifts the .vtt served
+    ReceiverReports.cs, ReceiverReportFilter.cs - drops the receiver's position-0 reports for items not playing
     ReadyScreenHold.cs                        - keeps the ready screen off a video being replaced (pure, unit-tested)
     SubtitlePrefetcher.cs                     - has the server extract embedded subtitles early; PlayQueue
     ChromecastSessionController.cs            - ISessionController: Jellyfin commands -> connectsdk commands,
@@ -476,7 +479,9 @@ with `id === 'chromecast'` - which is the *built-in*, Chrome-only `chromecastPla
 (`src/plugins/chromecastPlayer/plugin.js`, `this.id = 'chromecast'`), which only ever registers
 itself when `window.chrome.cast` (Google's own Cast Sender SDK) is present. This check is
 completely independent of whether any actual cast targets are available - it will show this text
-in Safari/WKWebView (and therefore the iOS/macOS apps) regardless of what this plugin does,
+in Safari/WKWebView (and therefore the iOS/macOS apps) regardless of what this plugin does
+(**corrected 2026-12-23: a plugin can change it, by injecting a script into the web client's
+index.html - see "Researched: a new remote control" below**),
 because there is no bridge for a server-side C# plugin to register anything in that client-side
 registry. A real fix would mean patching jellyfin-web itself (e.g. changing that condition to also
 check for available cast-type targets) and rebuilding/distributing a patched jellyfin-web - a
@@ -1185,6 +1190,71 @@ episode ends. **Still slow:** the subtitles of the *first* episode of a session 
 open for a while before), and skipping before the next episode's extraction is done. That needs the
 whole file read; only the extraction of already-read parts (ffmpeg writes the `.srt` as it goes)
 could avoid it.
+
+### 0.1.8.0 (2026-12-23): cast as another user, subtitle timing, lost resume points
+
+**Lost resume points (regression from 0.1.7.5).** The receiver's `SetRepeatModeHandler` sets
+`window.reportEventType`, which is never reset; from then on `processMessage` reports the current
+playback state to the server at +0/+100/+500 ms after *every* command. After a Stop that state is the
+stopped item at position 0, so since 0.1.7.5 (`ReadyScreenHold` sends SetRepeatMode) stopping a movie
+halfway and then playing something else set its resume point to 0 - reproduced on one account,
+and for a different account when the user changed in between. It also made the plugin's own session
+show the stopped item as playing again (and kept `_receiverHasItem` true, so no idle close). Fix:
+`ReceiverReportFilter` (an ASP.NET `IStartupFilter`) answers 204 to `/Sessions/Playing/Progress`
+from a receiver's token when it says position 0 for an item that isn't playing, following the
+receiver's own Playing/Stopped requests (`ReceiverReports`, one per Chromecast, shared by its
+successive tokens). The same broadcasts over connectsdk are ignored (`_stoppedItemId`), and those at
+position 0 during a stream reload too.
+
+**Cast as another user** (`CastAsUserIds`). Each chosen user gets an extra session per Chromecast
+(`CastAsUserController`, device id `<chromecast>-as-<user>`) that forwards to the Chromecast's one
+controller with that user as the account to use. Design points:
+- The session's `UserId` is that user, so the *server* guards it: only that user and accounts with
+  `EnableRemoteControlOfOtherUsers` see it or can command it (others: not listed, 403).
+- It is created with a null user and gets `UserId` afterwards: creating it as the user would bump
+  their last-activity date and log "is online" at every server start. The server files a session
+  under the user it was created with, so it must be cleared again to end it (`EndCastAsEntryAsync`).
+- **Never report playback on it through `ISessionManager`**: `GetUsers` would credit the owner (and
+  additional users) on top of the receiver's own reports. State is copied (`Mirror`).
+  `LastPausedDate` must be set before `IsPaused`: the server's inactivity timer dereferences it
+  in an `async void`, which would take down the process.
+- The app only knows the sender's own progress, so `ResolveStartPosition` starts at the cast user's
+  saved position unless the sender picked another position (chapter) or transferred playback.
+- The receiver reports with the token of the last message it got. So another user's cast first
+  stops what plays (`StopForUserSwitchAsync`), and DisplayContent isn't forwarded while something
+  plays (it was ignored anyway, but handed over the token). The old token is revoked before the
+  new one is minted (`Logout` ends every session with that device id).
+- Each entry counts toward that user's session limit.
+
+**Subtitle timing** (`SubtitleTimingMenu`). Neither CAF nor the receiver has a subtitle offset, and
+jellyfin-web only offers one for local players. But the subtitle menu for a remote player is built
+from the session's `NowPlayingItem.MediaStreams`, so the choices are added there as fake subtitle
+tracks (index 1,000,000 and up) in every app, and `SetSubtitleStreamIndex` with such an index is
+handled by the plugin. The offset is saved per media source and track; `SubtitleTimingFilter`
+shifts the cues of the `.vtt` for requests with a receiver's token; the stream is reloaded
+(`SetAudioStreamIndex` to the same track) because the receiver only fetches the file on load.
+The command must return at once (Jellyfin holds the client's request open), and a reload must wait
+for the previous one to start playing: the receiver reloads at its current position, which is 0
+until then. A change while paused resumes playback (the reload autoplays).
+
+Verified on the 12.4 test server, Eettafel TV and the web client: entries listed for the right
+accounts; resume position, play count and progress land on the cast user only; switching users mid-
+playback; next episode keeps its subtitle track; disconnect closes the receiver; timing choices
+(also during a load) keep the position and the receiver fetches the shifted file. **Not seen by a
+person on the TV**: the shifted subtitles themselves. Not tested: PlayNext/PlayLast on an entry.
+
+### Researched: a new remote control (not built, 2026-12-23)
+
+jellyfin-web's remote (`components/remotecontrol/remotecontrol.js`, page `#/queue`) can be replaced
+from a plugin. Both JavaScript Injector and File Transformation work with an ASP.NET
+`IStartupFilter` that rewrites `index.html` as it is served; this plugin now has startup filters
+too, so it can add one `<script>` by itself, without depending on either (File Transformation
+releases are tied to one Jellyfin version). Both are GPL-3.0: don't copy their code. The official
+iOS app is a web view on the server's own web client, so it gets the same script; native apps
+(Swiftfin, Android TV) don't. Build it on the public session API (`/Sessions`, Playing/Command
+endpoints) and an overlay of our own rather than on jellyfin-web's internal modules, which are
+bundled and change between versions. Needs a settings switch, and must fall back to the normal
+remote on any error.
 
 ### Still open
 

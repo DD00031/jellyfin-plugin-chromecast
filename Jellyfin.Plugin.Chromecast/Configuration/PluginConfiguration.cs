@@ -22,6 +22,9 @@ public class PluginConfiguration : BasePluginConfiguration
         StreamingBitrateMbps = 20;
         LastCastTargets = [];
         DeviceSettings = [];
+        CastAsUserIds = [];
+        SubtitleTimingMenu = true;
+        SubtitleTimings = [];
         EnableDebugLogging = false;
     }
 
@@ -93,6 +96,23 @@ public class PluginConfiguration : BasePluginConfiguration
     public ChromecastDeviceSettings[] DeviceSettings { get; set; }
 
     /// <summary>
+    /// Gets or sets the users who get their own cast menu entry on every Chromecast, so someone
+    /// allowed to control other users' devices can cast as them; empty (the default) for none.
+    /// </summary>
+    public System.Guid[] CastAsUserIds { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the subtitle menu of a cast also offers to show
+    /// the subtitles earlier or later (see <c>SubtitleTiming</c>).
+    /// </summary>
+    public bool SubtitleTimingMenu { get; set; }
+
+    /// <summary>
+    /// Gets or sets the subtitle tracks that were moved. Maintained by the plugin.
+    /// </summary>
+    public SubtitleTimingEntry[] SubtitleTimings { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether routine discovery output and CastV2 protocol
     /// detail are written to the server log (see <c>VerboseGatedLogger</c>).
     /// </summary>
@@ -134,4 +154,25 @@ public class ChromecastDeviceSettings
     /// Gets or sets a value indicating whether this Chromecast is left out of the cast menu.
     /// </summary>
     public bool Hidden { get; set; }
+}
+
+/// <summary>
+/// How far one subtitle track is moved.
+/// </summary>
+public class SubtitleTimingEntry
+{
+    /// <summary>
+    /// Gets or sets the media source id, without dashes.
+    /// </summary>
+    public string MediaSourceId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the track's stream index.
+    /// </summary>
+    public int Index { get; set; }
+
+    /// <summary>
+    /// Gets or sets the offset in milliseconds; positive is later.
+    /// </summary>
+    public int OffsetMs { get; set; }
 }

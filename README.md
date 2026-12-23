@@ -86,6 +86,8 @@ show Jellyfin's ready screen on it for a few seconds.
 | Use the unstable receiver build | Off by default. Uses the beta of Jellyfin's Chromecast app, which gets every change right away: newer fixes, but it can also break. Earlier versions of this plugin turned it on because the stable app couldn't load subtitle files next to the video; it can now, so you can turn it off. |
 | Show the ready screen when you connect | On by default. Opens Jellyfin on the TV as soon as you connect, before you play anything. |
 | Close when idle after | Default 15 minutes, minimum 5. How long Jellyfin stays open on the TV while nothing plays and you don't use it; then it closes and your Jellyfin app disconnects from the Chromecast. The Chromecast itself closes an idle app after 5 minutes, so the plugin reopens it until this time is up; you see the Chromecast's own loading screen for a moment when it does. |
+| Cast as another user | Off by default. Tick the users you want to cast for, and each gets an extra entry per Chromecast in the cast menu, such as "Living Room TV (Mom)". Anything played through it uses that user's account: it continues where they left off and counts for their watch history, not yours. Only that user, and accounts with *Allow remote control of other users* (Dashboard → Users → (user)), see the entry. |
+| Subtitle timing in the subtitle menu | On by default. Adds choices to the subtitle menu of the remote control to show the subtitles earlier or later. See below. |
 | Skip the network speed test | Off by default. The Chromecast normally measures its connection to your server before the first video, which takes several seconds. Turn this on if your network is fast and steady, for a quicker start. Leave it off on slow or unreliable Wi-Fi, where the measurement prevents stuttering. |
 | Bitrate when the speed test is skipped | Default 20 Mbps, which suits a 1080p Chromecast on good Wi-Fi. Lower it if video stutters; raise it for a 4K Chromecast on a fast network. |
 | Verbose logging | Off by default. Writes every discovery scan and every message to the server log; turn it on when reporting a problem. |
@@ -96,6 +98,14 @@ show Jellyfin's ready screen on it for a few seconds.
   a user has a limit under *Dashboard → Users → (user) → Max number of simultaneous user
   sessions*, set it to 0 (unlimited) or leave room for 2 extra sessions per Chromecast, otherwise
   casting fails for that user.
+- **Subtitles too early or too late.** While casting, open the subtitle menu of the remote control
+  and choose *Timing: 0.25 s later* (or earlier, or 1 s). Choose more than once to add them up. The
+  video reloads for a few seconds, because the Chromecast can't move subtitles itself: the server
+  sends it a changed file. The timing is remembered for that video. Image subtitles (PGS, VobSub)
+  can't be moved.
+- **Casting as another user.** The Jellyfin app still shows your own library and progress while you
+  browse; only what plays uses the other account. Every entry counts as one session of that user,
+  so with a session limit they need room for one more per Chromecast.
 - **More than one Chromecast.** Jellyfin apps don't tell the server which device you picked when
   you connect. The plugin opens the ready screen on the Chromecast you used last; if that was the
   wrong one, it closes again as soon as you open or play something on the right one. Turn off

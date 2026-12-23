@@ -175,7 +175,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private volatile bool _ignoreNextStop;
 
     /// <summary>Lets one PlayNow reach the receiver at a time; see <see cref="PlayRequestGate{TRequest}"/>.</summary>
-    private readonly PlayRequestGate<PlayRequest> _playGate = new(TimeSpan.FromSeconds(15));
+    private readonly PlayRequestGate<CastRequest> _playGate = new(TimeSpan.FromSeconds(15));
 
     // Track carry-over between queued items (see TrackCarryOver / OnTracksReported).
     private readonly object _tracksLock = new();
@@ -199,6 +199,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private StreamReload? _streamReload;
 
     private const int StreamReloadRetries = 4;
+
+    /// <summary>How long after the last timing choice the stream is reloaded, so several make one reload.</summary>
+    private static readonly TimeSpan SubtitleTimingDelay = TimeSpan.FromSeconds(1.2);
+
+    private int _subtitleTimingGeneration;
 
     // Subtitle extraction started for an item page the user is looking at (DisplayContent);
     // cancelled when they open another item instead of playing this one.
@@ -229,6 +234,12 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// left to identify what finished. (From the saffsd fork, 17fb3fd.)
     /// </summary>
     private Guid _reportedItemId;
+
+    /// <summary>What the receiver reports to the server, across the users it is signed in as.</summary>
+    private readonly ReceiverReports _serverReports = new();
+
+    /// <summary>The item that was stopped last, until something is played again.</summary>
+    private Guid _stoppedItemId;
 
     private bool _disposed;
     private volatile bool _stale;
@@ -286,7 +297,20 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     public void MarkStale() => _stale = true;
 
     /// <inheritdoc />
-    public async Task SendMessage<T>(SessionMessageType name, Guid messageId, T data, CancellationToken cancellationToken)
+    public Task SendMessage<T>(SessionMessageType name, Guid messageId, T data, CancellationToken cancellationToken)
+        => HandleMessageAsync(name, data, Guid.Empty, cancellationToken);
+
+    /// <summary>
+    /// Handles a message sent to this Chromecast, or to one of its entries for casting as another
+    /// user (<see cref="CastAsUserController"/>).
+    /// </summary>
+    /// <typeparam name="T">The message's data type.</typeparam>
+    /// <param name="name">The message type.</param>
+    /// <param name="data">The message's data.</param>
+    /// <param name="castAsUserId">The user to cast as; empty for the user sending the command.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes once the message is handled.</returns>
+    internal async Task HandleMessageAsync<T>(SessionMessageType name, T data, Guid castAsUserId, CancellationToken cancellationToken)
     {
         if (_disposed)
         {
@@ -313,6 +337,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _lastControllingUserId = controllingUserId;
             _openedOnConnectFor = Guid.Empty;
             AddViewer(controllingUserId);
+            if (castAsUserId != Guid.Empty)
+            {
+                AddCastAsViewer(controllingUserId, castAsUserId);
+            }
+
             RememberAsLastTarget(controllingUserId);
 
             // This is the Chromecast the user actually picked - close any other one that was
@@ -330,9 +359,9 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         {
             var task = name switch
             {
-                SessionMessageType.Play => SendPlayCommand(data as PlayRequest, cancellationToken),
+                SessionMessageType.Play => SendPlayCommand(data is PlayRequest play ? new CastRequest(play, castAsUserId) : null, cancellationToken),
                 SessionMessageType.Playstate => SendPlaystateCommand(data as PlaystateRequest, cancellationToken),
-                SessionMessageType.GeneralCommand => SendGeneralCommand(data as GeneralCommand, cancellationToken),
+                SessionMessageType.GeneralCommand => SendGeneralCommand(data as GeneralCommand, castAsUserId, cancellationToken),
                 _ => Task.CompletedTask
             };
             await task.ConfigureAwait(false);
@@ -348,14 +377,30 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
     }
 
-    private async Task SendPlayCommand(PlayRequest? command, CancellationToken cancellationToken)
+    /// <summary>A play request and the user to play it as (empty for whoever sent it).</summary>
+    private sealed record CastRequest(PlayRequest Command, Guid CastAsUserId);
+
+    /// <summary>The user whose account a cast uses: the one chosen to cast as, or the sender.</summary>
+    private User? GetCastUser(Guid castAsUserId, Guid controllingUserId)
     {
-        if (command?.ItemIds is null || command.ItemIds.Length == 0)
+        var id = castAsUserId != Guid.Empty ? castAsUserId : controllingUserId;
+        return id == Guid.Empty ? null : _userManager.GetUserById(id);
+    }
+
+    private async Task SendPlayCommand(CastRequest? request, CancellationToken cancellationToken)
+    {
+        if (request?.Command is not { ItemIds.Length: > 0 } command)
         {
             return;
         }
 
-        var user = command.ControllingUserId == Guid.Empty ? null : _userManager.GetUserById(command.ControllingUserId);
+        var user = GetCastUser(request.CastAsUserId, command.ControllingUserId);
+        if (request.CastAsUserId != Guid.Empty && user is null)
+        {
+            _logger.LogWarning("The user to cast as on {Name} no longer exists", _receiver.Name);
+            return;
+        }
+
         var dtoOptions = new DtoOptions(true);
 
         var items = command.ItemIds
@@ -372,7 +417,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         try
         {
-            await SendPlayCommandCoreAsync(command, items, user, cancellationToken).ConfigureAwait(false);
+            await SendPlayCommandCoreAsync(request, items, user, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -407,6 +452,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         _showingDetails = false;
         _ignoreNextStop = false;
         Interlocked.Exchange(ref _missedKeepAlives, 0);
+        MirrorToCastAsEntries();
     }
 
     /// <summary>
@@ -414,10 +460,10 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// doesn't just look like nothing happened. The command doesn't say which of the user's
     /// devices sent it, so this goes to the one that was active most recently.
     /// </summary>
-    private void NotifyUser(Guid userId, string text)
+    private void NotifyUser(Guid userId, string text, bool always = false)
     {
         var now = DateTime.UtcNow;
-        if (userId == Guid.Empty || now - _lastNotification < TimeSpan.FromSeconds(10))
+        if (userId == Guid.Empty || (!always && now - _lastNotification < TimeSpan.FromSeconds(10)))
         {
             return;
         }
@@ -427,7 +473,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         try
         {
             var target = _sessionManager.Sessions
-                .Where(s => s.UserId.Equals(userId) && s.IsActive && !s.SessionControllers.OfType<ChromecastSessionController>().Any())
+                .Where(s => s.UserId.Equals(userId) && s.IsActive && !s.SessionControllers.Any(c => c is ChromecastSessionController or CastAsUserController))
                 .OrderByDescending(s => s.LastActivityDate)
                 .FirstOrDefault();
             if (target is null)
@@ -473,11 +519,43 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     }
 
     /// <summary>
+    /// The same as <see cref="AddViewer"/> for this Chromecast's entries for casting as someone
+    /// else. Only for users allowed to control other users' devices: being added also grants
+    /// control. Nothing is ever reported on those sessions, so it adds no watch history either.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="castAsUserId">The entry's user, or empty for all entries.</param>
+    public void AddCastAsViewer(Guid userId, Guid castAsUserId = default)
+    {
+        foreach (var entry in CastAsEntries)
+        {
+            if (entry.Session.ContainsUser(userId) || (castAsUserId != Guid.Empty && entry.UserId != castAsUserId))
+            {
+                continue;
+            }
+
+            try
+            {
+                _sessionManager.AddAdditionalUser(string.Empty, entry.Session.Id, userId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not let user {UserId} follow {Name}", userId, entry.Session.DeviceName);
+            }
+        }
+    }
+
+    /// <summary>
     /// Undoes <see cref="AddViewer"/> once the user disconnected from the remote player.
     /// </summary>
     /// <param name="userId">The user.</param>
     public void RemoveViewer(Guid userId)
     {
+        foreach (var entry in CastAsEntries.Where(e => userId != Guid.Empty && e.UserId != userId && e.Session.ContainsUser(userId)))
+        {
+            _sessionManager.RemoveAdditionalUser(string.Empty, entry.Session.Id, userId);
+        }
+
         if (userId == Guid.Empty || !_session.ContainsUser(userId))
         {
             return;
@@ -633,6 +711,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         try
         {
+            // Apps may be connected to an entry for casting as someone else instead. The discovery
+            // manager puts those back together with the Chromecast itself.
+            foreach (var entry in CastAsEntries.ToList())
+            {
+                await Discovery.ChromecastDiscoveryManager.EndCastAsEntryAsync(_sessionManager, entry).ConfigureAwait(false);
+            }
+
             await _sessionManager.ReportSessionEnded(_session.Id).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -769,6 +854,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
             var status = await ping.ConfigureAwait(false);
             Interlocked.Exchange(ref _missedKeepAlives, 0);
+            MirrorToCastAsEntries();
 
             if (status?.Applications is { } apps && !apps.Any(a => a.TransportId == transportId) && _appTransportId == transportId && !_closingReceiver)
             {
@@ -811,8 +897,9 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
     }
 
-    private async Task SendPlayCommandCoreAsync(PlayRequest command, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
+    private async Task SendPlayCommandCoreAsync(CastRequest request, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
     {
+        var command = request.Command;
         Interlocked.Increment(ref _castGeneration);
 
         // PlayNext/PlayLast mean "add to the queue of whatever is already casting" - they must
@@ -827,7 +914,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         var firstItemId = items[GetStartIndex(command, items.Count)].Id;
-        if (!_playGate.TryBegin(firstItemId, command, DateTime.UtcNow))
+        if (!_playGate.TryBegin(firstItemId, request, DateTime.UtcNow))
         {
             _logger.LogDebug("{Name} is still loading the previous request; {ItemName} will follow", _receiver.Name, items[0].Name);
             return;
@@ -836,7 +923,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         var sent = false;
         try
         {
-            sent = await SendPlayNowAsync(command, items, user, cancellationToken).ConfigureAwait(false);
+            sent = await SendPlayNowAsync(request, items, user, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -883,6 +970,66 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             && s.NowPlayingItem?.Id == itemId
             && !string.Equals(s.Client, "Chromecast", StringComparison.Ordinal));
         return playingLocally || RemoteControlListener.WasJustPlayedLocally(command.ControllingUserId, itemId);
+    }
+
+    /// <summary>
+    /// The start position for a cast as someone other than the user pressing Play; see
+    /// <see cref="CastAsUserController.ResolveStartPosition"/>.
+    /// </summary>
+    private long GetStartPositionFor(User castUser, PlayRequest command, List<BaseItemDto> items, bool isTransfer)
+    {
+        var item = _libraryManager.GetItemById(items[GetStartIndex(command, items.Count)].Id);
+        if (item is null)
+        {
+            return command.StartPositionTicks ?? 0;
+        }
+
+        var sender = command.ControllingUserId == Guid.Empty ? null : _userManager.GetUserById(command.ControllingUserId);
+        var own = sender is null ? 0 : _userDataManager.GetUserData(sender, item)?.PlaybackPositionTicks ?? 0;
+        var theirs = _userDataManager.GetUserData(castUser, item)?.PlaybackPositionTicks ?? 0;
+        var position = CastAsUserController.ResolveStartPosition(command.StartPositionTicks, own, theirs, isTransfer);
+        _logger.LogInformation("Casting to {Name} as {User}, starting at {Position}", _receiver.Name, castUser.Username, TimeSpan.FromTicks(position));
+        if (theirs > 0 && position == theirs)
+        {
+            NotifyUser(command.ControllingUserId, $"Continuing where {castUser.Username} left off ({TimeSpan.FromTicks(position):h\\:mm\\:ss}).");
+        }
+
+        return position;
+    }
+
+    /// <summary>
+    /// The receiver reports to Jellyfin with the token of the last message it got. Starting
+    /// something as another user while an item plays would therefore report the end of that item
+    /// under the new user, so it is stopped - and reported - under its own user first.
+    /// </summary>
+    private async Task StopForUserSwitchAsync(User? user)
+    {
+        if (user is null
+            || _mintedAccessToken is null
+            || _mintedTokenUserId == user.Id
+            || _appTransportId is null
+            || !_receiverHasItem
+            || _session.NowPlayingItem is null)
+        {
+            return;
+        }
+
+        _logger.LogInformation("Stopping what is playing on {Name} before casting as {User}", _receiver.Name, user.Username);
+        lock (_tracksLock)
+        {
+            _queue.Clear();
+            _carryFrom = null;
+        }
+
+        await ReleaseReadyScreenAsync().ConfigureAwait(false);
+        await SendReceiverCommandAsync("Stop", null).ConfigureAwait(false);
+        for (var i = 0; i < 25 && _receiverHasItem; i++)
+        {
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+
+        // The broadcast comes before the report to the server completes.
+        await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
     }
 
     private void ForgetPlayRequests()
@@ -933,8 +1080,9 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
     }
 
-    private async Task<bool> SendPlayNowAsync(PlayRequest command, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
+    private async Task<bool> SendPlayNowAsync(CastRequest request, List<BaseItemDto> items, User? user, CancellationToken cancellationToken)
     {
+        var command = request.Command;
         // Before anything else: the receiver asks for the subtitles 5-20 s from now.
         PrefetchSubtitles(items[GetStartIndex(command, items.Count)].Id, browsing: false);
 
@@ -949,6 +1097,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         // The receiver keeps its own internal queue from the full item list (like jellyfin-web's
         // Chrome sender does), so NextTrack/PreviousTrack below are just forwarded commands -
         // this controller does not need to track queue position itself.
+        await StopForUserSwitchAsync(user).ConfigureAwait(false);
         var (accessToken, controllingUser) = await GetAccessTokenAsync(user, cancellationToken).ConfigureAwait(false);
         if (accessToken is null || controllingUser is null)
         {
@@ -972,7 +1121,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         _streamReload = null;
+        var isTransfer = IsTransferFromLocalPlayer(command, items);
         var options = BuildPlayNowOptions(items, command);
+        if (request.CastAsUserId != Guid.Empty && request.CastAsUserId != command.ControllingUserId)
+        {
+            options.StartPositionTicks = GetStartPositionFor(controllingUser, command, items, isTransfer);
+        }
+
         var queue = GetReceiverQueue(items, controllingUser);
         if (!launched)
         {
@@ -990,9 +1145,11 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _queue.Reset(queue);
         }
 
+        // Playing the same item again: its reports mean something from here on.
+        _stoppedItemId = _stoppedItemId == items[GetStartIndex(command, items.Count)].Id ? Guid.Empty : _stoppedItemId;
         await _connectSdkChannel.SendCommandAsync("PlayNow", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, options, transportId).ConfigureAwait(false);
         _showingDetails = false;
-        _ignoreNextStop = IsTransferFromLocalPlayer(command, items);
+        _ignoreNextStop = isTransfer;
         if (_ignoreNextStop)
         {
             _logger.LogInformation("Playback of {ItemName} was transferred to {DeviceName} from a player in the app", items[0].Name, _receiver.Name);
@@ -1538,7 +1695,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         return _connectSdkChannel.SendCommandAsync(command, _mintedTokenUserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
     }
 
-    private Task SendGeneralCommand(GeneralCommand? command, CancellationToken cancellationToken)
+    private Task SendGeneralCommand(GeneralCommand? command, Guid castAsUserId, CancellationToken cancellationToken)
     {
         if (command is null)
         {
@@ -1547,7 +1704,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         if (command.Name == GeneralCommandType.DisplayContent)
         {
-            return DisplayContentAsync(command, cancellationToken);
+            return DisplayContentAsync(command, castAsUserId, cancellationToken);
         }
 
         // Every Jellyfin sender (jellyfin-web's remote control, the mobile/TV apps' subtitle and
@@ -1562,6 +1719,12 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         {
             if (command.Arguments.TryGetValue("Index", out var indexStr) && int.TryParse(indexStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index))
             {
+                if (command.Name == GeneralCommandType.SetSubtitleStreamIndex && index >= SubtitleTiming.FirstChoiceIndex)
+                {
+                    ChangeSubtitleTiming(index);
+                    return Task.CompletedTask;
+                }
+
                 var receiverCommand = command.Name == GeneralCommandType.SetSubtitleStreamIndex ? "SetSubtitleStreamIndex" : "SetAudioStreamIndex";
                 return ChangeTrackAsync(receiverCommand, index);
             }
@@ -1626,6 +1789,114 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         await SendReceiverCommandAsync(receiverCommand, new SetIndexOptions { Index = index }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Handles a timing choice from the subtitle menu (see <see cref="SubtitleTiming"/>). The
+    /// receiver only downloads the subtitle file when it loads a stream, so the stream is reloaded
+    /// where it is, by "changing" to the audio track already playing.
+    /// </summary>
+    private void ChangeSubtitleTiming(int choice)
+    {
+        TrackState current;
+        lock (_tracksLock)
+        {
+            current = _tracks;
+        }
+
+        var streams = GetMediaStreams(current.ItemId, current.MediaSourceId);
+        var mediaSourceId = current.MediaSourceId ?? current.ItemId.ToString("N", CultureInfo.InvariantCulture);
+        if (current.Subtitle is not { } subtitle
+            || !SubtitleTiming.CanMove(streams, subtitle)
+            || SubtitleTiming.Apply(choice, SubtitleTiming.GetOffset(mediaSourceId, subtitle)) is not { } offset)
+        {
+            return;
+        }
+
+        SubtitleTiming.SetOffset(mediaSourceId, subtitle, offset);
+        UpdateSubtitleTimingMenu();
+        _logger.LogInformation("Subtitle timing on {Name}: track {Index} is now {Offset}", _receiver.Name, subtitle, SubtitleTiming.Describe(offset));
+
+        // Not awaited: the app's request stays open until this returns, and its next one waits for it.
+        _ = ReloadForSubtitleTimingAsync(current.ItemId, offset, Interlocked.Increment(ref _subtitleTimingGeneration));
+    }
+
+    private async Task ReloadForSubtitleTimingAsync(Guid itemId, int offset, int generation)
+    {
+        try
+        {
+            // Several choices in a row (to add them up) make one reload. And a stream that is still
+            // loading must start first: the receiver reloads at its current position, which is 0
+            // until then.
+            var giveUpAt = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+            int? audio;
+            bool playing;
+            do
+            {
+                await Task.Delay(SubtitleTimingDelay).ConfigureAwait(false);
+                lock (_tracksLock)
+                {
+                    if (generation != Volatile.Read(ref _subtitleTimingGeneration) || _tracks.ItemId != itemId || DateTime.UtcNow > giveUpAt)
+                    {
+                        return;
+                    }
+
+                    playing = _startedItemId == itemId && _streamReload is null && _receiverHasItem;
+                    audio = _tracks.Audio ?? GetMediaStreams(itemId, _tracks.MediaSourceId).FirstOrDefault(s => s.Type == MediaStreamType.Audio)?.Index;
+                }
+            }
+            while (!playing);
+
+            if (audio is null)
+            {
+                return;
+            }
+
+            NotifyUser(_lastControllingUserId, offset == 0 ? "Subtitles are back to their normal timing." : $"Subtitles now appear {SubtitleTiming.Describe(offset)}.", always: true);
+            await ChangeTrackAsync("SetAudioStreamIndex", audio.Value).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error reloading the subtitles on Chromecast {Name}", _receiver.Name);
+        }
+    }
+
+    /// <summary>
+    /// Keeps the timing choices in the subtitle menu in line with the active subtitle. Jellyfin
+    /// fills in the session's item from the library, so this runs after every status report.
+    /// </summary>
+    private void UpdateSubtitleTimingMenu()
+    {
+        if (_session.NowPlayingItem is not { MediaStreams: { } streams } item)
+        {
+            return;
+        }
+
+        var enabled = Plugin.Instance?.Configuration.SubtitleTimingMenu ?? false;
+        var active = enabled ? _session.PlayState?.SubtitleStreamIndex : null;
+        var updated = SubtitleTiming.AddChoices(streams, active, active is { } index ? SubtitleTiming.GetOffset(_session.PlayState?.MediaSourceId, index) : 0);
+        if (!updated.Select(s => (s.Index, s.Title)).SequenceEqual(streams.Select(s => (s.Index, s.Title))))
+        {
+            item.MediaStreams = updated;
+        }
+    }
+
+    private IEnumerable<CastAsUserController> CastAsEntries
+        => _sessionManager.Sessions
+            .SelectMany(s => s.SessionControllers)
+            .OfType<CastAsUserController>()
+            .Where(c => string.Equals(c.ChromecastDeviceId, DeviceId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Shows what is playing on the entry of the user it plays as, and nothing on the others.
+    /// </summary>
+    private void MirrorToCastAsEntries()
+    {
+        var castUserId = _appTransportId is not null && _mintedAccessToken is not null ? _mintedTokenUserId : Guid.Empty;
+        foreach (var entry in CastAsEntries)
+        {
+            CastAsUserController.Mirror(entry.UserId == castUserId ? _session : null, entry.Session);
+        }
     }
 
     /// <summary>Sends a track change again after the receiver failed to load its stream.</summary>
@@ -1753,7 +2024,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// receiver so it shows the item and does its bitrate measurement while the user is still
     /// browsing, instead of all of that happening after Play is pressed.
     /// </summary>
-    private async Task DisplayContentAsync(GeneralCommand command, CancellationToken cancellationToken)
+    private async Task DisplayContentAsync(GeneralCommand command, Guid castAsUserId, CancellationToken cancellationToken)
     {
         if (!command.Arguments.TryGetValue("ItemId", out var itemId) || string.IsNullOrEmpty(itemId))
         {
@@ -1775,13 +2046,21 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _ignoreNextStop = false;
 
             await EnsureAliveAsync().ConfigureAwait(false);
+
+            // The receiver ignores this while something plays, but would take over the token that
+            // comes with it - and report the rest of that item as watched by whoever is browsing.
+            if (_appTransportId is not null && _receiverHasItem && _session.NowPlayingItem is not null)
+            {
+                return;
+            }
+
             var client = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
             if (client is null || _connectSdkChannel is null)
             {
                 return;
             }
 
-            var user = command.ControllingUserId == Guid.Empty ? null : _userManager.GetUserById(command.ControllingUserId);
+            var user = GetCastUser(castAsUserId, command.ControllingUserId);
             var (accessToken, controllingUser) = await GetAccessTokenAsync(user, cancellationToken).ConfigureAwait(false);
             if (accessToken is null || controllingUser is null)
             {
@@ -1845,6 +2124,10 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return (_mintedAccessToken, user);
         }
 
+        // The Chromecast changes hands: sign the previous user out. Before signing the next one
+        // in, because Jellyfin ends every session of the device when one of its tokens goes.
+        await RevokeAccessTokenAsync().ConfigureAwait(false);
+
         // AuthenticateDirect mints a real, correctly-scoped session token for this user without a
         // password - the receiver needs its own token because it makes its own API calls
         // (PlaybackInfo negotiation, playback reporting) as a genuine authenticated Jellyfin
@@ -1874,11 +2157,14 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 _receiver.Name,
                 user.Username,
                 ex.Message);
-            NotifyUser(user.Id, "Casting isn't possible right now: your account has reached its limit of simultaneous sessions. Ask the server admin to raise it.");
+            var sender = _lastControllingUserId == Guid.Empty ? user.Id : _lastControllingUserId;
+            var account = sender == user.Id ? "your account" : user.Username + "'s account";
+            NotifyUser(sender, $"Casting isn't possible right now: {account} has reached its limit of simultaneous sessions. Ask the server admin to raise it.");
             return (null, null);
         }
 
         _mintedAccessToken = authResult.AccessToken;
+        ReceiverReports.AddToken(authResult.AccessToken, _serverReports);
         _mintedTokenUserId = user.Id;
         return (authResult.AccessToken, user);
     }
@@ -1893,6 +2179,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
+        ReceiverReports.RemoveToken(token);
         try
         {
             await _sessionManager.Logout(token).ConfigureAwait(false);
@@ -1974,6 +2261,29 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
+        var reportedItemId = Guid.Empty;
+        if (status.Data is { ValueKind: JsonValueKind.Object } statusData
+            && statusData.TryGetProperty("ItemId", out var reportedItem)
+            && reportedItem.ValueKind == JsonValueKind.String)
+        {
+            Guid.TryParse(reportedItem.GetString(), out reportedItemId);
+        }
+
+        // The receiver keeps repeating the item it stopped, at position 0 (see ReceiverReports).
+        // Taken at face value that put the stopped item back in the apps as if it were playing.
+        // It also reports position 0 while it reloads a stream, which jumped the app's progress bar.
+        if (status.Type == "playbackstart")
+        {
+            _stoppedItemId = Guid.Empty;
+        }
+        else if (status.Type is "playbackprogress" or "playstatechange" or "repeatmodechange" or "volumechange"
+            && reportedItemId != Guid.Empty
+            && (reportedItemId == _stoppedItemId || _streamReload is not null)
+            && GetReportedPosition(status.Data) <= 0)
+        {
+            return;
+        }
+
         // Only a broadcast that actually reports the loaded item may change this: the receiver
         // also blanks ItemId in its own volume broadcasts, which read as "nothing is loaded" let
         // the idle checks treat a playing session as idle. (From the saffsd fork, d62d16e.)
@@ -1986,16 +2296,10 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _receiverHasItem = true;
         }
 
-        var reportedItemId = Guid.Empty;
-        if (status.Data is { ValueKind: JsonValueKind.Object } statusData
-            && statusData.TryGetProperty("ItemId", out var reportedItem)
-            && reportedItem.ValueKind == JsonValueKind.String)
-        {
-            Guid.TryParse(reportedItem.GetString(), out reportedItemId);
-        }
-
         if (status.Type == "playbackstop")
         {
+            _stoppedItemId = reportedItemId != Guid.Empty ? reportedItemId : _reportedItemId;
+
             // A stop for the previous item can arrive after the next one has started.
             if (StopsTheItemOnScreen(reportedItemId, _reportedItemId))
             {
@@ -2071,12 +2375,24 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     NotifyUser(_lastControllingUserId, $"{DisplayName} couldn't play this.");
                     break;
             }
+
+            UpdateSubtitleTimingMenu();
+            MirrorToCastAsEntries();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error handling Chromecast receiver status message ({Type})", status.Type);
         }
     }
+
+    private static double GetReportedPosition(JsonElement? data)
+        => data is { ValueKind: JsonValueKind.Object } state
+            && state.TryGetProperty("PlayState", out var playState)
+            && playState.ValueKind == JsonValueKind.Object
+            && playState.TryGetProperty("PositionTicks", out var position)
+            && position.ValueKind == JsonValueKind.Number
+                ? position.GetDouble()
+                : 0;
 
     /// <summary>
     /// An item ended and the receiver moves on to the next by itself. It shows its ready screen

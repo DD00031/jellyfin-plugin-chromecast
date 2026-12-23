@@ -24,6 +24,12 @@
                     </div>
 
                     <div class="verticalSection">
+                        <h3>Cast as another user</h3>
+                        <div class="fieldDescription" style="margin-bottom:1em;">Lets you start something on a Chromecast on someone else's account, without signing in as them: their progress and watch history are used and yours stay as they are. Each user you tick gets an extra entry per Chromecast in the cast menu, such as "Living Room TV (Mom)". Only that user and accounts with <em>Allow remote control of other users</em> (Dashboard &rarr; Users &rarr; (user)) see it. Each entry counts as a session of that user, so users with a session limit need room for one more per Chromecast.</div>
+                        <div id="ChromecastCastAsUsers"></div>
+                    </div>
+
+                    <div class="verticalSection">
                         <h3>Settings</h3>
                     </div>
 
@@ -65,6 +71,14 @@
                         <label class="inputLabel inputLabelUnfocused" for="IdleCloseMinutes">Close when idle after (minutes)</label>
                         <input id="IdleCloseMinutes" name="IdleCloseMinutes" type="number" is="emby-input" min="5" required />
                         <div class="fieldDescription">How long Jellyfin stays open on the TV while nothing plays and you don't use it. After that it closes and connected Jellyfin apps are disconnected from the Chromecast. The Chromecast itself closes an idle app after about 5 minutes; until this time is up the plugin reopens it, which briefly shows the Chromecast's loading screen.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input id="SubtitleTimingMenu" name="SubtitleTimingMenu" type="checkbox" is="emby-checkbox" />
+                            <span>Subtitle timing in the subtitle menu</span>
+                        </label>
+                        <div class="fieldDescription">Adds choices to the subtitle menu of the remote control to show the subtitles earlier or later, for when they don't match the sound. Choose one more than once to add them up; the video reloads for a few seconds each time. The timing is remembered for that video. Not available for image subtitles (PGS, VobSub), which are part of the picture.</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -201,6 +215,39 @@
                     });
                 }
 
+                function renderCastAsUsers(page, config) {
+                    const list = page.querySelector('#ChromecastCastAsUsers');
+                    const chosen = config.CastAsUserIds || [];
+                    return ApiClient.getUsers().then(function (users) {
+                        list.textContent = '';
+                        users.forEach(function (user) {
+                            const label = el('label', null, 'display:flex;align-items:center;gap:.6em;margin:.4em 0;');
+                            const box = el('input');
+                            box.type = 'checkbox';
+                            box.className = 'chromecastCastAsUser';
+                            box.dataset.userId = user.Id;
+                            box.checked = chosen.indexOf(user.Id) !== -1;
+                            label.appendChild(box);
+                            label.appendChild(el('span', user.Name));
+                            list.appendChild(label);
+                        });
+                    }, function () {
+                        list.textContent = 'Could not load the list of users.';
+                    });
+                }
+
+                function collectCastAsUsers(page, config) {
+                    const boxes = Array.from(page.querySelectorAll('.chromecastCastAsUser'));
+                    if (!boxes.length) {
+                        return config.CastAsUserIds || [];
+                    }
+                    return boxes.filter(function (box) {
+                        return box.checked;
+                    }).map(function (box) {
+                        return box.dataset.userId;
+                    });
+                }
+
                 function collectDeviceSettings(page, config) {
                     // Keep choices for Chromecasts that aren't listed right now (switched off, say).
                     const listed = {};
@@ -234,7 +281,8 @@
                         page.querySelector('#EnableDebugLogging').checked = config.EnableDebugLogging;
                         page.querySelector('#SkipSpeedTest').checked = config.SkipSpeedTest;
                         page.querySelector('#StreamingBitrateMbps').value = config.StreamingBitrateMbps;
-                        loadDevices(page, config).then(function () {
+                        page.querySelector('#SubtitleTimingMenu').checked = config.SubtitleTimingMenu;
+                        Promise.all([loadDevices(page, config), renderCastAsUsers(page, config)]).then(function () {
                             Dashboard.hideLoadingMsg();
                         });
                     });
@@ -253,6 +301,8 @@
                         config.SkipSpeedTest = page.querySelector('#SkipSpeedTest').checked;
                         config.StreamingBitrateMbps = Number(page.querySelector('#StreamingBitrateMbps').value) || 20;
                         config.DeviceSettings = collectDeviceSettings(page, config);
+                        config.SubtitleTimingMenu = page.querySelector('#SubtitleTimingMenu').checked;
+                        config.CastAsUserIds = collectCastAsUsers(page, config);
 
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);
