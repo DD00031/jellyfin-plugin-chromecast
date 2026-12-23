@@ -1881,6 +1881,15 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
     }
 
+    /// <summary>The items in the play queue, in order, as far as this plugin knows.</summary>
+    internal Guid[] GetQueue()
+    {
+        lock (_tracksLock)
+        {
+            return _queue.ToArray();
+        }
+    }
+
     private IEnumerable<CastAsUserController> CastAsEntries
         => _sessionManager.Sessions
             .SelectMany(s => s.SessionControllers)

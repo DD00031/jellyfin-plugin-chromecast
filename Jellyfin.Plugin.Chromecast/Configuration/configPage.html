@@ -73,6 +73,16 @@
                         <div class="fieldDescription">How long Jellyfin stays open on the TV while nothing plays and you don't use it. After that it closes and connected Jellyfin apps are disconnected from the Chromecast. The Chromecast itself closes an idle app after about 5 minutes; until this time is up the plugin reopens it, which briefly shows the Chromecast's loading screen.</div>
                     </div>
 
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="RemoteScreen">Remote control screen</label>
+                        <select id="RemoteScreen" name="RemoteScreen" is="emby-select" class="emby-select-withcolor emby-select">
+                            <option value="off">Jellyfin's own</option>
+                            <option value="artwork">New, with the video's artwork as background</option>
+                            <option value="neutralfin">New, in the style of the NeutralFin theme</option>
+                        </select>
+                        <div class="fieldDescription">The new screen has larger controls and the same layout on phones, tablets and computers, and opens by itself when you start casting to a Chromecast. It works in browsers and in Jellyfin apps that show the server's web interface, such as the iPhone and iPad app. Reload the page or restart the app after changing this.</div>
+                    </div>
+
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input id="SubtitleTimingMenu" name="SubtitleTimingMenu" type="checkbox" is="emby-checkbox" />
@@ -282,6 +292,7 @@
                         page.querySelector('#SkipSpeedTest').checked = config.SkipSpeedTest;
                         page.querySelector('#StreamingBitrateMbps').value = config.StreamingBitrateMbps;
                         page.querySelector('#SubtitleTimingMenu').checked = config.SubtitleTimingMenu;
+                        page.querySelector('#RemoteScreen').value = config.RemoteScreen || 'off';
                         Promise.all([loadDevices(page, config), renderCastAsUsers(page, config)]).then(function () {
                             Dashboard.hideLoadingMsg();
                         });
@@ -302,6 +313,7 @@
                         config.StreamingBitrateMbps = Number(page.querySelector('#StreamingBitrateMbps').value) || 20;
                         config.DeviceSettings = collectDeviceSettings(page, config);
                         config.SubtitleTimingMenu = page.querySelector('#SubtitleTimingMenu').checked;
+                        config.RemoteScreen = page.querySelector('#RemoteScreen').value;
                         config.CastAsUserIds = collectCastAsUsers(page, config);
 
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {

@@ -1,9 +1,8 @@
 using System;
 using System.Globalization;
-using System.IO;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Chromecast.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -77,42 +76,16 @@ public sealed partial class SubtitleTimingFilter : IStartupFilter
             return;
         }
 
-        // A complete, uncompressed file is needed to change it.
-        context.Request.Headers.Remove("Accept-Encoding");
-        context.Request.Headers.Remove("Range");
-        context.Request.Headers.Remove("If-Range");
-
-        var body = context.Response.Body;
-        using var buffer = new MemoryStream();
-        context.Response.Body = buffer;
-        try
-        {
-            await next().ConfigureAwait(false);
-        }
-        finally
-        {
-            context.Response.Body = body;
-        }
-
-        var content = buffer.ToArray();
-        if (context.Response.StatusCode == StatusCodes.Status200OK)
-        {
-            try
+        await ResponseRewriter.RewriteAsync(
+            context,
+            next,
+            vtt =>
             {
-                content = Encoding.UTF8.GetBytes(SubtitleTiming.Shift(Encoding.UTF8.GetString(content), offset));
-                context.Response.Headers.Remove("ETag");
-                context.Response.Headers.Remove("Last-Modified");
-                context.Response.Headers.Remove("Accept-Ranges");
-                context.Response.ContentLength = content.Length;
+                var shifted = SubtitleTiming.Shift(vtt, offset);
                 _logger.LogInformation("Sent subtitle track {Index} to the Chromecast {Offset}", track.Index, SubtitleTiming.Describe(offset));
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not change the subtitle timing, sending the subtitles as they are");
-            }
-        }
-
-        await body.WriteAsync(content).ConfigureAwait(false);
+                return shifted;
+            },
+            ex => _logger.LogWarning(ex, "Could not change the subtitle timing, sending the subtitles as they are")).ConfigureAwait(false);
     }
 
     [GeneratedRegex(@"/Videos/[^/]+/(?<source>[^/]+)/Subtitles/(?<index>\d+)/(?:\d+/)?Stream\.vtt$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

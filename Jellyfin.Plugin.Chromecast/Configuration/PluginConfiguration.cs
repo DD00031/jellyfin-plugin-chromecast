@@ -25,6 +25,7 @@ public class PluginConfiguration : BasePluginConfiguration
         CastAsUserIds = [];
         SubtitleTimingMenu = true;
         SubtitleTimings = [];
+        RemoteScreen = "off";
         EnableDebugLogging = false;
     }
 
@@ -106,6 +107,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// the subtitles earlier or later (see <c>SubtitleTiming</c>).
     /// </summary>
     public bool SubtitleTimingMenu { get; set; }
+
+    /// <summary>
+    /// Gets or sets the remote control screen shown while casting: <c>off</c> for Jellyfin's own,
+    /// <c>artwork</c> or <c>neutralfin</c> for the plugin's (see <c>Web.RemoteScreen</c>).
+    /// </summary>
+    public string RemoteScreen { get; set; }
 
     /// <summary>
     /// Gets or sets the subtitle tracks that were moved. Maintained by the plugin.

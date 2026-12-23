@@ -207,6 +207,10 @@ Jellyfin.Plugin.Chromecast/
   Api/
     ChromecastController.cs                   - admin API for the settings page (device list, test)
   Cast/CastTimeout.cs                         - timeout wrapper for every call to the device
+  Api/RemoteScreenController.cs               - script and play queue for the plugin's own remote control
+  Web/
+    remote.js                                 - the plugin's own remote control screen (runs in the web client)
+    RemoteScreen.cs, RemoteScreenFilter.cs    - adds that script to index.html; ResponseRewriter.cs
   Session/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
@@ -481,7 +485,7 @@ itself when `window.chrome.cast` (Google's own Cast Sender SDK) is present. This
 completely independent of whether any actual cast targets are available - it will show this text
 in Safari/WKWebView (and therefore the iOS/macOS apps) regardless of what this plugin does
 (**corrected 2026-12-23: a plugin can change it, by injecting a script into the web client's
-index.html - see "Researched: a new remote control" below**),
+index.html - see "0.1.9.0" below**),
 because there is no bridge for a server-side C# plugin to register anything in that client-side
 registry. A real fix would mean patching jellyfin-web itself (e.g. changing that condition to also
 check for available cast-type targets) and rebuilding/distributing a patched jellyfin-web - a
@@ -1243,18 +1247,38 @@ playback; next episode keeps its subtitle track; disconnect closes the receiver;
 (also during a load) keep the position and the receiver fetches the shifted file. **Not seen by a
 person on the TV**: the shifted subtitles themselves. Not tested: PlayNext/PlayLast on an entry.
 
-### Researched: a new remote control (not built, 2026-12-23)
+### 0.1.9.0 (2026-12-23): the plugin's own remote control screen
 
-jellyfin-web's remote (`components/remotecontrol/remotecontrol.js`, page `#/queue`) can be replaced
-from a plugin. Both JavaScript Injector and File Transformation work with an ASP.NET
-`IStartupFilter` that rewrites `index.html` as it is served; this plugin now has startup filters
-too, so it can add one `<script>` by itself, without depending on either (File Transformation
-releases are tied to one Jellyfin version). Both are GPL-3.0: don't copy their code. The official
-iOS app is a web view on the server's own web client, so it gets the same script; native apps
-(Swiftfin, Android TV) don't. Build it on the public session API (`/Sessions`, Playing/Command
-endpoints) and an overlay of our own rather than on jellyfin-web's internal modules, which are
-bundled and change between versions. Needs a settings switch, and must fall back to the normal
-remote on any error.
+Setting `RemoteScreen` (`off` by default, `artwork`, `neutralfin`). jellyfin-web's remote
+(`components/remotecontrol/remotecontrol.js`, page `#/queue`) is one small toolbar at any size; the
+user wanted the same usable layout on iPhone, iPad and desktop, independent of the theme.
+
+- **Injection** (`Web/RemoteScreenFilter.cs`, an `IStartupFilter`): adds one `<script>` to
+  `/web/` and `/web/index.html` as they are served. It strips `If-None-Match` and drops the `ETag`,
+  otherwise browsers get a 304 and keep the page without the script. No dependency on JavaScript
+  Injector or File Transformation (both GPL-3.0, NeutralFin GPL-2.0: don't copy their code), and
+  verified next to JavaScript Injector 4.2. The script URL carries a hash and is cached for a year.
+- **The screen** (`Web/remote.js`) covers `#/queue` while one of our Chromecasts is the selected
+  player, so back gestures and all of jellyfin-web's own openers work. It sits in a **shadow root**
+  with `:host{all:initial}`: theme rules can't get in, but custom properties do, which is how the
+  `neutralfin` look follows that theme's variables (with its values as fallbacks).
+- The client exposes no player manager to scripts. The selected player's *name* is read from the
+  header (`[aria-controls="app-remote-play-active-menu"]`, or `.headerSelectedPlayer` in the older
+  layout) and matched to a session; a cast starting is seen by wrapping `ApiClient.sendPlayCommand`.
+  Those are the only parts that depend on jellyfin-web's internals - look there first if an update
+  breaks it. The device button clicks the client's own cast button for its menu with Disconnect.
+- It opens by itself on a cast started in this client and on connecting to a Chromecast that is
+  playing, but not from `#/video`: leaving that page makes the client send Stop (see "transfer").
+- Any exception removes it, leaving Jellyfin's own remote (`guard`, verified by breaking it).
+- Subtitle timing uses the pseudo tracks from 0.1.8.0, so it needs `SubtitleTimingMenu` on.
+  `GET /Chromecast/Remote/Queue/{sessionId}` returns `PlayQueue`; choosing an item sends a PlayNow.
+- **Don't use `vh`**: iOS counts the browser's bars in it. `--h` is the measured height. Older iOS
+  matters (the user's iPhone runs 18): nothing newer than iOS 14.5.
+
+Verified on the 12.4 test server and Eettafel TV with the NeutralFin theme active: every control
+against the server's reported state, queue, joining, disconnecting, cast-as entries, both looks at
+five sizes, and Safari on iOS 18.2 (simulator, non-admin user, both orientations). **Not tested:**
+the official iPhone/iPad app itself (a web view on the same page) and Jellyfin's desktop app.
 
 ### Still open
 

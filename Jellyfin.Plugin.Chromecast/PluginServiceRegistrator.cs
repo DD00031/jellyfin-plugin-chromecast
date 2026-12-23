@@ -1,5 +1,6 @@
 using Jellyfin.Plugin.Chromecast.Discovery;
 using Jellyfin.Plugin.Chromecast.Session;
+using Jellyfin.Plugin.Chromecast.Web;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
@@ -21,5 +22,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IWebSocketListener, RemoteControlListener>();
         serviceCollection.AddSingleton<IStartupFilter, SubtitleTimingFilter>();
         serviceCollection.AddSingleton<IStartupFilter, ReceiverReportFilter>();
+        serviceCollection.AddSingleton<IStartupFilter, RemoteScreenFilter>();
     }
 }

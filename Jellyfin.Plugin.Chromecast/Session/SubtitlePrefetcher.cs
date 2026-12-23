@@ -172,6 +172,9 @@ internal sealed class PlayQueue
 {
     private readonly List<Guid> _items = new();
 
+    /// <summary>The queued items, in order.</summary>
+    public Guid[] ToArray() => _items.ToArray();
+
     /// <summary>Replaces the queue (PlayNow).</summary>
     public void Reset(IEnumerable<Guid> items)
     {
