@@ -161,7 +161,9 @@ public sealed class RemoteControlListener : IWebSocketListener
             // only one there is. A wrong guess closes itself on the user's first real command.
             var controllers = GetControllers().Where(c => c.IsSessionActive).ToList();
             var lastDeviceId = config.LastCastTargets?.FirstOrDefault(t => t.UserId == userId)?.DeviceId;
-            var target = controllers.FirstOrDefault(c => c.DeviceId == lastDeviceId)
+            // Someone who chose who to cast as in the cast menu did say which one.
+            var target = controllers.Where(c => c.GetCastAs(userId) is not null).MaxBy(c => c.GetCastAs(userId)?.At)
+                ?? controllers.FirstOrDefault(c => c.DeviceId == lastDeviceId)
                 ?? (controllers.Count == 1 ? controllers[0] : null);
             if (target is not null)
             {
@@ -186,6 +188,7 @@ public sealed class RemoteControlListener : IWebSocketListener
         foreach (var controller in GetControllers())
         {
             controller.RemoveViewer(userId);
+            controller.SetCastAs(userId, Guid.Empty);
             _ = controller.OnRemoteControlEndedAsync(userId);
         }
     }

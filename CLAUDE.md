@@ -207,14 +207,17 @@ Jellyfin.Plugin.Chromecast/
   Api/
     ChromecastController.cs                   - admin API for the settings page (device list, test)
   Cast/CastTimeout.cs                         - timeout wrapper for every call to the device
-  Api/RemoteScreenController.cs               - script and play queue for the plugin's own remote control
+  Api/RemoteScreenController.cs               - the web client scripts, and the play queue for the remote control
+  Api/CastAsController.cs                     - who an administrator casts as (behind Web/castas.js)
   Web/
     remote.js                                 - the plugin's own remote control screen (runs in the web client)
-    RemoteScreen.cs, RemoteScreenFilter.cs    - adds that script to index.html; ResponseRewriter.cs
+    castas.js                                 - "Cast as" in the cast menu (runs in the web client)
+    RemoteScreen.cs, RemoteScreenFilter.cs    - adds those scripts to index.html; WebScript.cs, ResponseRewriter.cs
   Session/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
     TrackCarryOver.cs                         - matching audio/subtitle tracks for the next item (pure, unit-tested)
+    SegmentSkip.cs                            - when to skip an intro or credits (pure, unit-tested)
     CastAsUserController.cs                   - extra cast menu entry per user ("Eettafel TV (Mom)")
     SubtitleTiming.cs, SubtitleTimingFilter.cs - timing choices in the subtitle menu; shifts the .vtt served
     ReceiverReports.cs, ReceiverReportFilter.cs - drops the receiver's position-0 reports for items not playing
@@ -1279,6 +1282,49 @@ Verified on the 12.4 test server and Eettafel TV with the NeutralFin theme activ
 against the server's reported state, queue, joining, disconnecting, cast-as entries, both looks at
 five sizes, and Safari on iOS 18.2 (simulator, non-admin user, both orientations). **Not tested:**
 the official iPhone/iPad app itself (a web view on the same page) and Jellyfin's desktop app.
+
+### 0.1.10.0 (2026-12-24): skipping intros and credits, "Cast as" in the cast menu
+
+**Skipping** (`SkipIntros`, `SkipCredits`, both off by default; `Session/SegmentSkip.cs`). Intro
+Skipper registers an `IMediaSegmentProvider`, so its times end up in Jellyfin's own media segments;
+the plugin reads those in-process (`IMediaSegmentManager.GetSegmentsAsync`) and doesn't depend on
+Intro Skipper. The receiver has no segment support itself.
+- Checked on the receiver's own progress broadcasts (about one per second). They only count once
+  the item has reported `playbackstart`: while loading a resume the receiver reports 0-4 s first.
+- Each segment is skipped once per playback, and a seek into one marks it as wanted. A stream
+  reload keeps that; a new PlayNow or a Stop clears it (`Clear`).
+- Credits: `NextTrack` when less than 15 s follows them, otherwise a seek to what follows. With
+  nothing next in `PlayQueue` they just play. `PlayQueue` follows the user's "play next episode
+  automatically", so skipping credits does too.
+- Credits can start before the point where Jellyfin counts an item as watched (90%), so the item is
+  marked as watched on `ISessionManager.PlaybackStopped`, after the server saved the reported
+  position.
+- PlayCount goes up on every `playbackstart` the receiver reports, which includes some seeks. That
+  is not caused by the skipping (same with it off).
+- Intro Skipper's "ignore intros in the first episode" option only filters HTTP responses, so it has
+  no effect here.
+
+**Cast as** (`CastAsMenu`, off by default; `Web/castas.js`, `Api/CastAsController.cs`). The entries of
+0.1.8.0 clutter the menu, and ticking them on and off in the settings was a nuisance. The script adds
+a select to the cast menu, for administrators; the choice is kept per account in
+`ChromecastSessionController._castAsChoices` and applied in `HandleMessageAsync` as if the command
+came through that user's entry. No extra session, so no session-limit use. It ends on disconnect
+(every Chromecast), when the session ends, or after the idle time with the receiver closed.
+- Two versions of each menu exist: `#app-remote-play-menu` / `#app-remote-play-active-menu` (MUI,
+  React: the row goes *next to* the list, not in it) and the older layout's `.actionSheet` /
+  `.promptDialog` (try it with `localStorage.layout = 'mobile-legacy'`). Closed MUI menus stay in the
+  page, so old rows are removed everywhere before one is added.
+- The order of Chromecasts in the API changes between server starts; look them up by name or id.
+
+Subtitle timing is off by default for new installs and labelled as not recommended: the user found
+the reload after every step annoying.
+
+Verified on the 12.4 test server and Eettafel TV with a throwaway segment provider (**not** with the
+real Intro Skipper plugin): intro, credits to the next episode (marked as watched), a scene after the
+credits, the last episode, going back into an intro and into credits, resuming past an intro,
+skipping off. "Cast as" in both layouts, switching while connected, history on the right account,
+403 for non-admins; the select also with real taps in Safari on iOS 18.2 (simulator). **Not tested:** the
+iPhone/iPad app itself.
 
 ### Still open
 

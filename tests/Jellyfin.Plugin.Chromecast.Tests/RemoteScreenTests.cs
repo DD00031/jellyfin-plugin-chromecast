@@ -17,7 +17,7 @@ public class RemoteScreenTests
     [InlineData("neutralfin")]
     public void Script_IsAddedAtTheEndOfThePage(string look)
     {
-        var html = RemoteScreen.AddTo(Page, look);
+        var html = RemoteScreen.AddTo(Page, look, castAs: false);
         Assert.StartsWith("<html><body><script>var a = '</body>';</script><script defer src=\"../Chromecast/Remote/Script.js?v=", html);
         Assert.EndsWith($"data-look=\"{look}\"></script></body></html>", html);
     }
@@ -27,7 +27,17 @@ public class RemoteScreenTests
     [InlineData("")]
     [InlineData(null)]
     [InlineData("\"><script>")]
-    public void OtherSettings_LeaveThePageAlone(string? look) => Assert.Equal(Page, RemoteScreen.AddTo(Page, look));
+    public void OtherSettings_LeaveThePageAlone(string? look) => Assert.Equal(Page, RemoteScreen.AddTo(Page, look, castAs: false));
+
+    [Theory]
+    [InlineData("off", false)]
+    [InlineData("artwork", true)]
+    public void CastAs_IsSeparateFromTheRemote(string look, bool remote)
+    {
+        var html = RemoteScreen.AddTo(Page, look, castAs: true);
+        Assert.Contains("../Chromecast/Remote/CastAs.js?v=", html);
+        Assert.Equal(remote, html.Contains("Remote/Script.js"));
+    }
 
     [Theory]
     [InlineData("/web/", true)]
@@ -39,7 +49,11 @@ public class RemoteScreenTests
     public void Page_IsRecognized(string? path, bool expected) => Assert.Equal(expected, RemoteScreen.IsPage(path));
 
     [Fact]
-    public void Script_IsInThePlugin() => Assert.NotEmpty(RemoteScreen.Script);
+    public void Scripts_AreInThePlugin()
+    {
+        Assert.NotEmpty(RemoteScreen.Script.Content);
+        Assert.NotEmpty(RemoteScreen.CastAsScript.Content);
+    }
 
     [Theory]
     [InlineData("artwork", 200, true)]
@@ -61,7 +75,8 @@ public class RemoteScreenTests
                 context.Response.Headers.ETag = "\"1\"";
                 await context.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(Page));
             },
-            look);
+            look,
+            castAs: false);
 
         var html = Encoding.UTF8.GetString(sent.ToArray());
         Assert.Equal(changed, html != Page);

@@ -22,8 +22,11 @@ public class PluginConfiguration : BasePluginConfiguration
         StreamingBitrateMbps = 20;
         LastCastTargets = [];
         DeviceSettings = [];
+        CastAsMenu = false;
         CastAsUserIds = [];
-        SubtitleTimingMenu = true;
+        SkipIntros = false;
+        SkipCredits = false;
+        SubtitleTimingMenu = false;
         SubtitleTimings = [];
         RemoteScreen = "off";
         EnableDebugLogging = false;
@@ -97,10 +100,28 @@ public class PluginConfiguration : BasePluginConfiguration
     public ChromecastDeviceSettings[] DeviceSettings { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether administrators get a "Cast as" choice in the web
+    /// client's cast menu (see <c>Web/castas.js</c>).
+    /// </summary>
+    public bool CastAsMenu { get; set; }
+
+    /// <summary>
     /// Gets or sets the users who get their own cast menu entry on every Chromecast, so someone
     /// allowed to control other users' devices can cast as them; empty (the default) for none.
     /// </summary>
     public System.Guid[] CastAsUserIds { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether intros are skipped, at the times in Jellyfin's media
+    /// segments (from Intro Skipper, for example; see <c>SegmentSkip</c>).
+    /// </summary>
+    public bool SkipIntros { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether credits are skipped, usually by going to the next
+    /// item in the queue.
+    /// </summary>
+    public bool SkipCredits { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the subtitle menu of a cast also offers to show

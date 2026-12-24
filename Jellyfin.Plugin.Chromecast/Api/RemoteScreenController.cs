@@ -37,10 +37,21 @@ public class RemoteScreenController : ControllerBase
     [HttpGet("Script.js")]
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult GetScript()
+    public ActionResult GetScript() => Script(RemoteScreen.Script);
+
+    /// <summary>
+    /// Gets the script of the "Cast as" choice in the cast menu.
+    /// </summary>
+    /// <returns>The script.</returns>
+    [HttpGet("CastAs.js")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult GetCastAsScript() => Script(RemoteScreen.CastAsScript);
+
+    private FileContentResult Script(WebScript script)
     {
         Response.Headers.CacheControl = "public, max-age=31536000, immutable";
-        return File(RemoteScreen.Script, "text/javascript; charset=utf-8");
+        return File(script.Content, "text/javascript; charset=utf-8");
     }
 
     /// <summary>

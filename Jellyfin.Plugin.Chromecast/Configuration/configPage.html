@@ -25,7 +25,16 @@
 
                     <div class="verticalSection">
                         <h3>Cast as another user</h3>
-                        <div class="fieldDescription" style="margin-bottom:1em;">Lets you start something on a Chromecast on someone else's account, without signing in as them: their progress and watch history are used and yours stay as they are. Each user you tick gets an extra entry per Chromecast in the cast menu, such as "Living Room TV (Mom)". Only that user and accounts with <em>Allow remote control of other users</em> (Dashboard &rarr; Users &rarr; (user)) see it. Each entry counts as a session of that user, so users with a session limit need room for one more per Chromecast.</div>
+                        <div class="fieldDescription" style="margin-bottom:1em;">Lets you start something on a Chromecast on someone else's account, without signing in as them: their progress and watch history are used and yours stay as they are.</div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label>
+                                <input id="CastAsMenu" name="CastAsMenu" type="checkbox" is="emby-checkbox" />
+                                <span>"Cast as" in the cast menu</span>
+                            </label>
+                            <div class="fieldDescription">Adds a list of users to the cast menu, for administrators only. Choose a user there before you pick a Chromecast; it goes back to yourself when you disconnect. Works in browsers and in Jellyfin apps that show the server's web interface, such as the iPhone and iPad app. Reload the page or restart the app after changing this.</div>
+                        </div>
+                        <h4 style="margin-bottom:.3em;">Separate entries in the cast menu</h4>
+                        <div class="fieldDescription" style="margin-bottom:1em;">For apps without the list above, and for users who aren't administrators. Each user you tick gets an extra entry per Chromecast, such as "Living Room TV (Mom)". Only that user and accounts with <em>Allow remote control of other users</em> (Dashboard &rarr; Users &rarr; (user)) see it. Each entry counts as a session of that user, so users with a session limit need room for one more per Chromecast.</div>
                         <div id="ChromecastCastAsUsers"></div>
                     </div>
 
@@ -85,10 +94,26 @@
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
-                            <input id="SubtitleTimingMenu" name="SubtitleTimingMenu" type="checkbox" is="emby-checkbox" />
-                            <span>Subtitle timing in the subtitle menu</span>
+                            <input id="SkipIntros" name="SkipIntros" type="checkbox" is="emby-checkbox" />
+                            <span>Skip intros</span>
                         </label>
-                        <div class="fieldDescription">Adds choices to the subtitle menu of the remote control to show the subtitles earlier or later, for when they don't match the sound. Choose one more than once to add them up; the video reloads for a few seconds each time. The timing is remembered for that video. Not available for image subtitles (PGS, VobSub), which are part of the picture.</div>
+                        <div class="fieldDescription">Skips the intro of an episode while casting. Needs a plugin that finds the intros, such as <a is="emby-linkbutton" class="button-link" href="https://github.com/intro-skipper/intro-skipper" target="_blank">Intro Skipper</a>, and episodes it has already scanned. Go back into an intro to watch it anyway.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input id="SkipCredits" name="SkipCredits" type="checkbox" is="emby-checkbox" />
+                            <span>Skip credits (outros)</span>
+                        </label>
+                        <div class="fieldDescription">Goes to the next episode when the credits start, and marks the episode as watched. If there is still a scene after the credits, it goes to that scene instead. The credits of the last episode just play. Needs the same plugin as above, and <em>Play next episode automatically</em> turned on in the playback settings of the user who is casting.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input id="SubtitleTimingMenu" name="SubtitleTimingMenu" type="checkbox" is="emby-checkbox" />
+                            <span>Subtitle timing in the subtitle menu (not recommended)</span>
+                        </label>
+                        <div class="fieldDescription"><strong>This is a workaround, best left off:</strong> a Chromecast can't move subtitles by itself, so the video has to reload for a few seconds after every change. If subtitles don't match the sound, a better subtitle file is the real fix.<br />It adds choices to the subtitle menu of the remote control to show the subtitles earlier or later. Choose one more than once to add them up. The timing is remembered for that video. Not available for image subtitles (PGS, VobSub), which are part of the picture.</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -292,6 +317,9 @@
                         page.querySelector('#SkipSpeedTest').checked = config.SkipSpeedTest;
                         page.querySelector('#StreamingBitrateMbps').value = config.StreamingBitrateMbps;
                         page.querySelector('#SubtitleTimingMenu').checked = config.SubtitleTimingMenu;
+                        page.querySelector('#CastAsMenu').checked = config.CastAsMenu;
+                        page.querySelector('#SkipIntros').checked = config.SkipIntros;
+                        page.querySelector('#SkipCredits').checked = config.SkipCredits;
                         page.querySelector('#RemoteScreen').value = config.RemoteScreen || 'off';
                         Promise.all([loadDevices(page, config), renderCastAsUsers(page, config)]).then(function () {
                             Dashboard.hideLoadingMsg();
@@ -313,6 +341,9 @@
                         config.StreamingBitrateMbps = Number(page.querySelector('#StreamingBitrateMbps').value) || 20;
                         config.DeviceSettings = collectDeviceSettings(page, config);
                         config.SubtitleTimingMenu = page.querySelector('#SubtitleTimingMenu').checked;
+                        config.CastAsMenu = page.querySelector('#CastAsMenu').checked;
+                        config.SkipIntros = page.querySelector('#SkipIntros').checked;
+                        config.SkipCredits = page.querySelector('#SkipCredits').checked;
                         config.RemoteScreen = page.querySelector('#RemoteScreen').value;
                         config.CastAsUserIds = collectCastAsUsers(page, config);
 

@@ -194,6 +194,7 @@ input::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;backgr
     let polling = false;
     let nextPoll = 0;
     let wasConnected = '';
+    let castAs = { name: '', next: 0 }; // Whose account this Chromecast uses, if not the user's own.
 
     const api = () => window.ApiClient;
     const onPage = () => location.hash.split('?')[0] === PAGE;
@@ -240,6 +241,7 @@ input::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;backgr
         if (!name) {
             session = null;
             starting = null;
+            castAs = { name: '', next: 0 };
             lastVolume = null;
             wasConnected = '';
             return;
@@ -248,6 +250,10 @@ input::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;backgr
         const found = (await getSessions()).filter(s => isOurs(s) && s.DeviceName === name)[0] || null;
         if (connectedName() !== name) {
             return;
+        }
+
+        if (found && visible()) {
+            loadCastAs(found.Id);
         }
 
         const joined = found && wasConnected !== name && found.NowPlayingItem;
@@ -313,6 +319,23 @@ input::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;backgr
                 draw();
             }
         }).catch(() => { /* Only the heart depends on it. */ });
+    }
+
+    // Only administrators can cast as someone else, and see who is cast as.
+    function loadCastAs(sessionId) {
+        if (Date.now() < castAs.next) {
+            return;
+        }
+
+        castAs.next = Date.now() + 4000;
+        api().getCurrentUser().then(user => user && user.Policy.IsAdministrator
+            ? api().getJSON(api().getUrl('Chromecast/CastAs')).then(info => {
+                const chromecast = info.Chromecasts.filter(c => c.SessionId === sessionId)[0] || {};
+                const next = info.Users.filter(u => u.Id === chromecast.UserId)[0];
+                castAs.name = session && session.NowPlayingItem ? chromecast.PlayingAs || '' : next ? next.Name : '';
+                draw();
+            })
+            : null).catch(() => { /* Only the name next to the Chromecast's depends on it. */ });
     }
 
     function loadQueue(itemId, again) {
@@ -402,7 +425,7 @@ input::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;backgr
         set('height', host.clientHeight, v => $('.root').style.setProperty('--h', `${v}px`));
         const item = current();
         const state = playState();
-        setText('.dev span', (session && session.DeviceName) || wasConnected);
+        setText('.dev span', ((session && session.DeviceName) || wasConnected) + (castAs.name ? ` · as ${castAs.name}` : ''));
         setText('.idle p', `What you play appears on ${(session && session.DeviceName) || 'the TV'}.`);
         set('nothing', !item, v => $('.root').classList.toggle('nothing', v));
         if (!item) {

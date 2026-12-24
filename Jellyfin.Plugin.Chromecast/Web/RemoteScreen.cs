@@ -1,12 +1,11 @@
 using System;
-using System.IO;
-using System.Security.Cryptography;
 
 namespace Jellyfin.Plugin.Chromecast.Web;
 
 /// <summary>
-/// The plugin's own remote control screen: a script (<c>remote.js</c>) added to Jellyfin's web
-/// client, which shows it over the standard one while a Chromecast is being controlled.
+/// The plugin's additions to Jellyfin's web client, each a script added to its page: its own remote
+/// control screen (<c>remote.js</c>), shown over the standard one while a Chromecast is being
+/// controlled, and the "Cast as" choice in the cast menu (<c>castas.js</c>).
 /// </summary>
 internal static class RemoteScreen
 {
@@ -19,30 +18,30 @@ internal static class RemoteScreen
     /// <summary>The look of the NeutralFin theme.</summary>
     public const string NeutralFin = "neutralfin";
 
-    private static readonly Lazy<byte[]> LazyScript = new(ReadScript);
+    /// <summary>Gets the script of the remote control screen.</summary>
+    public static WebScript Script { get; } = new("remote.js", "Remote/Script.js");
 
-    private static readonly Lazy<string> LazyHash = new(() => Convert.ToHexString(SHA256.HashData(Script))[..12].ToLowerInvariant());
-
-    /// <summary>Gets the script.</summary>
-    public static byte[] Script => LazyScript.Value;
+    /// <summary>Gets the script of the "Cast as" choice.</summary>
+    public static WebScript CastAsScript { get; } = new("castas.js", "Remote/CastAs.js");
 
     /// <summary>
-    /// Adds the script to the web client's page.
+    /// Adds the scripts that are turned on to the web client's page.
     /// </summary>
     /// <param name="html">The page.</param>
-    /// <param name="look">The configured look.</param>
+    /// <param name="look">The configured look of the remote control screen.</param>
+    /// <param name="castAs">Whether the "Cast as" choice is turned on.</param>
     /// <returns>The page to send.</returns>
-    public static string AddTo(string html, string? look)
+    public static string AddTo(string html, string? look, bool castAs)
     {
         var end = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
-        if (end < 0 || !IsOn(look))
+        if (end < 0)
         {
             return html;
         }
 
-        // Relative to /web/, so it also works with a base URL. The hash makes browsers fetch a new
-        // version of the script and keep it otherwise.
-        return html.Insert(end, $"<script defer src=\"../Chromecast/Remote/Script.js?v={LazyHash.Value}\" data-look=\"{look}\"></script>");
+        var scripts = (IsOn(look) ? Script.Tag($"data-look=\"{look}\"") : string.Empty)
+            + (castAs ? CastAsScript.Tag() : string.Empty);
+        return html.Insert(end, scripts);
     }
 
     /// <summary>Whether a look is one that shows the plugin's own screen.</summary>
@@ -56,13 +55,4 @@ internal static class RemoteScreen
     public static bool IsPage(string? path)
         => path is not null
             && (path.EndsWith("/web/", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/web/index.html", StringComparison.OrdinalIgnoreCase));
-
-    private static byte[] ReadScript()
-    {
-        using var stream = typeof(RemoteScreen).Assembly.GetManifestResourceStream("Jellyfin.Plugin.Chromecast.Web.remote.js")
-            ?? throw new InvalidOperationException("remote.js is missing from the plugin");
-        using var copy = new MemoryStream();
-        stream.CopyTo(copy);
-        return copy.ToArray();
-    }
 }

@@ -15,6 +15,7 @@ using MediaBrowser.Controller;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
@@ -82,6 +83,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private readonly IServerApplicationHost _appHost;
     private readonly IUserDataManager _userDataManager;
     private readonly SubtitlePrefetcher _subtitlePrefetcher;
+    private readonly IMediaSegmentManager _segmentManager;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ChromecastSessionController> _logger;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
@@ -235,6 +237,22 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     /// </summary>
     private Guid _reportedItemId;
 
+    /// <summary>Skips intros and credits, when turned on.</summary>
+    private readonly SegmentSkip _segmentSkip = new();
+
+    /// <summary>
+    /// The item whose credits were skipped and who watched it, until its stop is reported to the
+    /// server. Long credits can start before the point where Jellyfin counts an item as watched,
+    /// which would leave a finished episode in Continue Watching.
+    /// </summary>
+    private volatile SkippedCredits? _skippedCredits;
+
+    /// <summary>
+    /// Who an account casts as on this Chromecast, chosen in the cast menu ("Cast as"), and when.
+    /// Lasts until the account disconnects or the receiver is closed.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (Guid UserId, DateTime At)> _castAsChoices = new();
+
     /// <summary>What the receiver reports to the server, across the users it is signed in as.</summary>
     private readonly ReceiverReports _serverReports = new();
 
@@ -258,6 +276,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         IServerApplicationHost appHost,
         IUserDataManager userDataManager,
         SubtitlePrefetcher subtitlePrefetcher,
+        IMediaSegmentManager segmentManager,
         ILoggerFactory loggerFactory)
     {
         _session = session;
@@ -270,8 +289,10 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         _appHost = appHost;
         _userDataManager = userDataManager;
         _subtitlePrefetcher = subtitlePrefetcher;
+        _segmentManager = segmentManager;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastSessionController>();
+        _sessionManager.PlaybackStopped += OnPlaybackStoppedOnServer;
     }
 
     /// <inheritdoc />
@@ -317,6 +338,17 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
+        var controllingUserId = data switch
+        {
+            PlayRequest play => play.ControllingUserId,
+            GeneralCommand general => general.ControllingUserId,
+            PlaystateRequest playstate when Guid.TryParse(playstate.ControllingUserId, out var id) => id,
+            _ => Guid.Empty
+        };
+
+        // Looked up before this command counts as activity, which would revive an old choice.
+        var chosenUserId = castAsUserId == Guid.Empty ? GetCastAs(controllingUserId)?.UserId ?? Guid.Empty : Guid.Empty;
+
         // As an additional user (see AddViewer) this session also receives that user's general
         // server messages, such as UserDataChanged; only commands count as activity.
         if (name is SessionMessageType.Play or SessionMessageType.Playstate or SessionMessageType.GeneralCommand)
@@ -325,13 +357,6 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             Interlocked.Exchange(ref _lastCommandTicks, DateTime.UtcNow.Ticks);
         }
 
-        var controllingUserId = data switch
-        {
-            PlayRequest play => play.ControllingUserId,
-            GeneralCommand general => general.ControllingUserId,
-            PlaystateRequest playstate when Guid.TryParse(playstate.ControllingUserId, out var id) => id,
-            _ => Guid.Empty
-        };
         if (controllingUserId != Guid.Empty)
         {
             _lastControllingUserId = controllingUserId;
@@ -355,6 +380,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             }
         }
 
+        castAsUserId = chosenUserId != Guid.Empty ? chosenUserId : castAsUserId;
         try
         {
             var task = name switch
@@ -376,6 +402,50 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _logger.LogError(ex, "Error handling {MessageType} command for Chromecast {Name}", name, _receiver.Name);
         }
     }
+
+    /// <summary>
+    /// Sets who an account casts as on this Chromecast from now on (the cast menu's "Cast as").
+    /// What is already playing keeps playing as the user it was started for.
+    /// </summary>
+    /// <param name="accountId">The account doing the casting.</param>
+    /// <param name="castAsUserId">The user to cast as; empty, or the account itself, for nobody else.</param>
+    public void SetCastAs(Guid accountId, Guid castAsUserId)
+    {
+        if (accountId == Guid.Empty || castAsUserId == Guid.Empty || castAsUserId == accountId)
+        {
+            _castAsChoices.TryRemove(accountId, out _);
+            return;
+        }
+
+        _castAsChoices[accountId] = (castAsUserId, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// Gets who an account chose to cast as on this Chromecast.
+    /// </summary>
+    /// <param name="accountId">The account doing the casting.</param>
+    /// <returns>The user and when they were chosen, or null for the account itself.</returns>
+    public (Guid UserId, DateTime At)? GetCastAs(Guid accountId)
+    {
+        if (Plugin.Instance?.Configuration.CastAsMenu != true || !_castAsChoices.TryGetValue(accountId, out var choice))
+        {
+            return null;
+        }
+
+        // A disconnect can go unnoticed (app closed). With the receiver open the idle close ends
+        // this; without it, don't let the choice surprise anyone later.
+        var lastUse = Math.Max(choice.At.Ticks, Interlocked.Read(ref _lastCommandTicks));
+        if (_appTransportId is null && DateTime.UtcNow.Ticks - lastUse > IdleCloseAfter.Ticks)
+        {
+            _castAsChoices.TryRemove(accountId, out _);
+            return null;
+        }
+
+        return choice;
+    }
+
+    /// <summary>Gets the user whose account is used for what is playing; empty when nothing is.</summary>
+    public Guid PlayingAsUserId => _appTransportId is not null && _mintedAccessToken is not null && _session.NowPlayingItem is not null ? _mintedTokenUserId : Guid.Empty;
 
     /// <summary>A play request and the user to play it as (empty for whoever sent it).</summary>
     private sealed record CastRequest(PlayRequest Command, Guid CastAsUserId);
@@ -1035,6 +1105,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private void ForgetPlayRequests()
     {
         _streamReload = null;
+        _segmentSkip.Clear();
         _playGate.Clear();
         lock (_tracksLock)
         {
@@ -1121,6 +1192,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         _streamReload = null;
+        _segmentSkip.Clear();
         var isTransfer = IsTransferFromLocalPlayer(command, items);
         var options = BuildPlayNowOptions(items, command);
         if (request.CastAsUserId != Guid.Empty && request.CastAsUserId != command.ControllingUserId)
@@ -1329,6 +1401,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                     await SendReceiverCommandAsync("PlayPause", null).ConfigureAwait(false);
                     break;
                 case PlaystateCommand.Seek:
+                    _segmentSkip.Seeking(command.SeekPositionTicks ?? 0);
                     await SendReceiverCommandAsync("Seek", new SeekOptions { Position = (command.SeekPositionTicks ?? 0) / 10_000_000d }).ConfigureAwait(false);
                     break;
                 case PlaystateCommand.NextTrack:
@@ -1442,7 +1515,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
                 return;
             }
 
-            var (accessToken, user) = await GetAccessTokenAsync(_userManager.GetUserById(userId), CancellationToken.None).ConfigureAwait(false);
+            var (accessToken, user) = await GetAccessTokenAsync(GetCastUser(GetCastAs(userId)?.UserId ?? Guid.Empty, userId), CancellationToken.None).ConfigureAwait(false);
             if (accessToken is null || user is null)
             {
                 return;
@@ -2428,6 +2501,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         OnTracksReported(info, started: true);
+        _ = LoadSegmentsAsync(info);
 
         return _sessionManager.OnPlaybackStart(new PlaybackStartInfo
         {
@@ -2451,7 +2525,110 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         OnTracksReported(info, started: false);
         info.SessionId = _session.Id;
+        _ = SkipSegmentAsync(info);
         return _sessionManager.OnPlaybackProgress(info);
+    }
+
+    /// <summary>Gets the intro and credits of the item that started playing.</summary>
+    private async Task LoadSegmentsAsync(PlaybackProgressInfo info)
+    {
+        try
+        {
+            if (!_segmentSkip.Start(info.ItemId) || Plugin.Instance?.Configuration is not ({ SkipIntros: true } or { SkipCredits: true }))
+            {
+                return;
+            }
+
+            // Another version of an item has its own times, stored under that version's id.
+            var item = (Guid.TryParse(info.MediaSourceId, out var version) ? _libraryManager.GetItemById(version) : null)
+                ?? _libraryManager.GetItemById(info.ItemId);
+            if (item is null)
+            {
+                return;
+            }
+
+            var segments = await _segmentManager
+                .GetSegmentsAsync(item, [MediaSegmentType.Intro, MediaSegmentType.Outro], _libraryManager.GetLibraryOptions(item))
+                .ConfigureAwait(false);
+            _segmentSkip.Load(info.ItemId, item.RunTimeTicks ?? 0, segments);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not get the intro and credits of item {ItemId}", info.ItemId);
+        }
+    }
+
+    /// <summary>Skips the intro or the credits if playback just got to them (see <see cref="SegmentSkip"/>).</summary>
+    private async Task SkipSegmentAsync(PlaybackProgressInfo info)
+    {
+        try
+        {
+            if (Plugin.Instance?.Configuration is not { } config || info.IsPaused || _streamReload is not null || info.PositionTicks is not { } position)
+            {
+                return;
+            }
+
+            bool hasNext;
+            lock (_tracksLock)
+            {
+                hasNext = _queue.NextAfter(info.ItemId) is not null;
+            }
+
+            if (_segmentSkip.Check(info.ItemId, position, config.SkipIntros, config.SkipCredits, hasNext) is not { } skip)
+            {
+                return;
+            }
+
+            _logger.LogInformation(
+                "Skipping the {Part} of {ItemName} on {Name}",
+                skip.IsCredits ? "credits" : "intro",
+                _libraryManager.GetItemById(info.ItemId)?.Name,
+                _receiver.Name);
+            if (skip.SeekToTicks is { } target)
+            {
+                await SendReceiverCommandAsync("Seek", new SeekOptions { Position = target / 10_000_000d }).ConfigureAwait(false);
+                return;
+            }
+
+            _skippedCredits = new SkippedCredits(info.ItemId, _mintedTokenUserId);
+            await PrepareNextTrackAsync().ConfigureAwait(false);
+            await SendReceiverCommandAsync("NextTrack", null).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error skipping part of item {ItemId} on Chromecast {Name}", info.ItemId, _receiver.Name);
+        }
+    }
+
+    private sealed record SkippedCredits(Guid ItemId, Guid UserId);
+
+    /// <summary>
+    /// Marks an item whose credits were skipped as watched, once the server has saved the position
+    /// the receiver reported for its stop.
+    /// </summary>
+    private void OnPlaybackStoppedOnServer(object? sender, PlaybackStopEventArgs e)
+    {
+        if (_skippedCredits is not { } skipped
+            || e.Item?.Id != skipped.ItemId
+            || e.Users?.FirstOrDefault(u => u.Id == skipped.UserId) is not { } user)
+        {
+            return;
+        }
+
+        _skippedCredits = null;
+        try
+        {
+            if (_userDataManager.GetUserData(user, e.Item) is { } data && (!data.Played || data.PlaybackPositionTicks > 0))
+            {
+                data.Played = true;
+                data.PlaybackPositionTicks = 0;
+                _userDataManager.SaveUserData(user, e.Item, data, UserDataSaveReason.PlaybackFinished, CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not mark {ItemName} as watched after skipping its credits", e.Item.Name);
+        }
     }
 
     private Task HandlePlaybackStopAsync(JsonElement? data)
@@ -2818,6 +2995,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         _disposed = true;
+        _sessionManager.PlaybackStopped -= OnPlaybackStoppedOnServer;
         StopAppKeepAlive();
 
         await RevokeAccessTokenAsync().ConfigureAwait(false);

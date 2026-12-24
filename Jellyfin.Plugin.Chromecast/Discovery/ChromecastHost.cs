@@ -6,6 +6,7 @@ using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Hosting;
@@ -27,6 +28,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     private readonly IServerApplicationHost _appHost;
     private readonly IUserDataManager _userDataManager;
     private readonly SubtitlePrefetcher _subtitlePrefetcher;
+    private readonly IMediaSegmentManager _segmentManager;
 
     private ChromecastDiscoveryManager? _manager;
     private bool _disposed;
@@ -43,6 +45,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     /// <param name="userDataManager">Instance of the <see cref="IUserDataManager"/> interface.</param>
     /// <param name="subtitleEncoder">Instance of the <see cref="ISubtitleEncoder"/> interface.</param>
     /// <param name="configurationManager">Instance of the <see cref="IServerConfigurationManager"/> interface.</param>
+    /// <param name="segmentManager">Instance of the <see cref="IMediaSegmentManager"/> interface.</param>
     public ChromecastHost(
         ILoggerFactory loggerFactory,
         ISessionManager sessionManager,
@@ -52,7 +55,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         IServerApplicationHost appHost,
         IUserDataManager userDataManager,
         ISubtitleEncoder subtitleEncoder,
-        IServerConfigurationManager configurationManager)
+        IServerConfigurationManager configurationManager,
+        IMediaSegmentManager segmentManager)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastHost>();
@@ -62,6 +66,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         _dtoService = dtoService;
         _appHost = appHost;
         _userDataManager = userDataManager;
+        _segmentManager = segmentManager;
         _subtitlePrefetcher = new SubtitlePrefetcher(subtitleEncoder, libraryManager, configurationManager, loggerFactory.CreateLogger<SubtitlePrefetcher>());
     }
 
@@ -85,7 +90,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
                 _dtoService,
                 _appHost,
                 _userDataManager,
-                _subtitlePrefetcher);
+                _subtitlePrefetcher,
+                _segmentManager);
 
             _manager.Start();
         }

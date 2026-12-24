@@ -30,6 +30,9 @@ app already has. Pick one, press Play, and it plays on the TV.
 - Subtitles work, including `.srt` files that sit next to the video.
 - The TV shows Jellyfin's "ready" screen when you connect, mirrors the movie page you're looking
   at, and goes back to its normal screen when you disconnect.
+- It can skip intros and credits, using the times found by a plugin such as
+  [Intro Skipper](https://github.com/intro-skipper/intro-skipper).
+- Administrators can cast on someone else's account, so it counts for that person's watch history.
 - If a cast can't start, the app tells you why instead of doing nothing.
 
 ## What you need
@@ -86,9 +89,12 @@ show Jellyfin's ready screen on it for a few seconds.
 | Use the unstable receiver build | Off by default. Uses the beta of Jellyfin's Chromecast app, which gets every change right away: newer fixes, but it can also break. Earlier versions of this plugin turned it on because the stable app couldn't load subtitle files next to the video; it can now, so you can turn it off. |
 | Show the ready screen when you connect | On by default. Opens Jellyfin on the TV as soon as you connect, before you play anything. |
 | Close when idle after | Default 15 minutes, minimum 5. How long Jellyfin stays open on the TV while nothing plays and you don't use it; then it closes and your Jellyfin app disconnects from the Chromecast. The Chromecast itself closes an idle app after 5 minutes, so the plugin reopens it until this time is up; you see the Chromecast's own loading screen for a moment when it does. |
-| Cast as another user | Off by default. Tick the users you want to cast for, and each gets an extra entry per Chromecast in the cast menu, such as "Living Room TV (Mom)". Anything played through it uses that user's account: it continues where they left off and counts for their watch history, not yours. Only that user, and accounts with *Allow remote control of other users* (Dashboard → Users → (user)), see the entry. |
+| "Cast as" in the cast menu | Off by default. Adds a list of users to the cast menu, for administrators only. Choose someone before you pick a Chromecast, and what you play uses their account: it continues where they left off and counts for their watch history, not yours. It goes back to yourself when you disconnect. Works in browsers and in apps that show the server's web interface, such as Jellyfin for iPhone and iPad; reload the page or restart the app after changing it. |
+| Separate entries in the cast menu | Off by default. The same, for apps without that list and for users who aren't administrators. Tick the users you want to cast for, and each gets an extra entry per Chromecast in the cast menu, such as "Living Room TV (Mom)". Only that user, and accounts with *Allow remote control of other users* (Dashboard → Users → (user)), see the entry. |
 | Remote control screen | Jellyfin's own by default. The plugin's own screen has larger controls and the same layout on phones, tablets and computers, and opens by itself when you start casting. It comes in two looks: with the video's artwork as background, or in the style of the [NeutralFin](https://github.com/KartoffelChipss/NeutralFin) theme. It works in browsers and in apps that show the server's web interface, such as Jellyfin for iPhone and iPad; reload the page or restart the app after changing it. |
-| Subtitle timing in the subtitle menu | On by default. Adds choices to the subtitle menu of the remote control to show the subtitles earlier or later. See below. |
+| Skip intros | Off by default. Skips the intro of an episode while casting. Needs a plugin that finds the intros, such as [Intro Skipper](https://github.com/intro-skipper/intro-skipper), and episodes it has already scanned. Go back into an intro to watch it anyway. |
+| Skip credits (outros) | Off by default. Goes to the next episode when the credits start and marks the episode as watched. If there is still a scene after the credits, it goes to that scene instead; the credits of the last episode just play. Needs the same plugin, and *Play next episode automatically* in the playback settings of the user who is casting. |
+| Subtitle timing in the subtitle menu | Off by default, and best left off: it's a workaround, and the video reloads for a few seconds after every change. Adds choices to the subtitle menu of the remote control to show the subtitles earlier or later. See below. |
 | Skip the network speed test | Off by default. The Chromecast normally measures its connection to your server before the first video, which takes several seconds. Turn this on if your network is fast and steady, for a quicker start. Leave it off on slow or unreliable Wi-Fi, where the measurement prevents stuttering. |
 | Bitrate when the speed test is skipped | Default 20 Mbps, which suits a 1080p Chromecast on good Wi-Fi. Lower it if video stutters; raise it for a 4K Chromecast on a fast network. |
 | Verbose logging | Off by default. Writes every discovery scan and every message to the server log; turn it on when reporting a problem. |
@@ -99,14 +105,17 @@ show Jellyfin's ready screen on it for a few seconds.
   a user has a limit under *Dashboard → Users → (user) → Max number of simultaneous user
   sessions*, set it to 0 (unlimited) or leave room for 2 extra sessions per Chromecast, otherwise
   casting fails for that user.
-- **Subtitles too early or too late.** While casting, open the subtitle menu of the remote control
+- **Subtitles too early or too late.** A better subtitle file is the real fix. As a workaround, turn
+  on *Subtitle timing in the subtitle menu* in the settings. While casting, open the subtitle menu of the remote control
   and choose *Timing: 0.25 s later* (or earlier, or 1 s). Choose more than once to add them up. The
   video reloads for a few seconds, because the Chromecast can't move subtitles itself: the server
   sends it a changed file. The timing is remembered for that video. Image subtitles (PGS, VobSub)
   can't be moved.
 - **Casting as another user.** The Jellyfin app still shows your own library and progress while you
-  browse; only what plays uses the other account. Every entry counts as one session of that user,
-  so with a session limit they need room for one more per Chromecast.
+  browse; only what plays uses the other account. To change the account while connected, open the
+  cast menu again; it applies to the next thing you play. Every separate entry (not the "Cast as"
+  list) counts as one session of that user, so with a session limit they need room for one more per
+  Chromecast.
 - **More than one Chromecast.** Jellyfin apps don't tell the server which device you picked when
   you connect. The plugin opens the ready screen on the Chromecast you used last; if that was the
   wrong one, it closes again as soon as you open or play something on the right one. Turn off

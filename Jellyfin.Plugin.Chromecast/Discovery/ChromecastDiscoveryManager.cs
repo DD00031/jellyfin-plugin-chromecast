@@ -14,6 +14,7 @@ using Jellyfin.Plugin.Chromecast.Session;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
@@ -40,6 +41,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
     private readonly IServerApplicationHost _appHost;
     private readonly IUserDataManager _userDataManager;
     private readonly SubtitlePrefetcher _subtitlePrefetcher;
+    private readonly IMediaSegmentManager _segmentManager;
     private readonly ChromecastLocator _locator;
     private readonly ConcurrentDictionary<string, DateTime> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _missedScans = new(StringComparer.OrdinalIgnoreCase);
@@ -62,7 +64,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         IDtoService dtoService,
         IServerApplicationHost appHost,
         IUserDataManager userDataManager,
-        SubtitlePrefetcher subtitlePrefetcher)
+        SubtitlePrefetcher subtitlePrefetcher,
+        IMediaSegmentManager segmentManager)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastDiscoveryManager>();
@@ -73,6 +76,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         _appHost = appHost;
         _userDataManager = userDataManager;
         _subtitlePrefetcher = subtitlePrefetcher;
+        _segmentManager = segmentManager;
 
         // The locator logs several Information lines per scan (every 30 s, forever) - only show
         // them when the plugin's "Verbose logging" setting is on.
@@ -398,6 +402,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             _appHost,
             _userDataManager,
             _subtitlePrefetcher,
+            _segmentManager,
             _loggerFactory);
 
         sessionInfo.AddController(controller);

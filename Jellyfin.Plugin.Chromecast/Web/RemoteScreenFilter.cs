@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Chromecast.Web;
 
 /// <summary>
-/// Adds <see cref="RemoteScreen"/> to the web client's page as it is served, when it is turned on.
+/// Adds the scripts of <see cref="RemoteScreen"/> to the web client's page as it is served, when turned on.
 /// The file on disk stays as it is.
 /// </summary>
 public sealed class RemoteScreenFilter : IStartupFilter
@@ -28,16 +28,16 @@ public sealed class RemoteScreenFilter : IStartupFilter
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
         => app =>
         {
-            app.Use((context, rest) => InvokeAsync(context, rest, Plugin.Instance?.Configuration.RemoteScreen));
+            app.Use((context, rest) => InvokeAsync(context, rest, Plugin.Instance?.Configuration.RemoteScreen, Plugin.Instance?.Configuration.CastAsMenu ?? false));
             next(app);
         };
 
-    internal Task InvokeAsync(HttpContext context, Func<Task> next, string? look)
-        => RemoteScreen.IsOn(look) && HttpMethods.IsGet(context.Request.Method) && RemoteScreen.IsPage(context.Request.Path.Value)
+    internal Task InvokeAsync(HttpContext context, Func<Task> next, string? look, bool castAs)
+        => (RemoteScreen.IsOn(look) || castAs) && HttpMethods.IsGet(context.Request.Method) && RemoteScreen.IsPage(context.Request.Path.Value)
             ? ResponseRewriter.RewriteAsync(
                 context,
                 next,
-                html => RemoteScreen.AddTo(html, look),
-                ex => _logger.LogWarning(ex, "Could not add the Chromecast remote control to the web client"))
+                html => RemoteScreen.AddTo(html, look, castAs),
+                ex => _logger.LogWarning(ex, "Could not add the Chromecast plugin's scripts to the web client"))
             : next();
 }
