@@ -22,6 +22,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IWebSocketListener, RemoteControlListener>();
         serviceCollection.AddSingleton<IStartupFilter, SubtitleTimingFilter>();
         serviceCollection.AddSingleton<IStartupFilter, ReceiverReportFilter>();
+        serviceCollection.AddSingleton<IStartupFilter, ReadyScreenFilter>();
         serviceCollection.AddSingleton<IStartupFilter, RemoteScreenFilter>();
     }
 }

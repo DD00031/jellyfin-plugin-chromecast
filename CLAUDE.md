@@ -221,6 +221,7 @@ Jellyfin.Plugin.Chromecast/
     CastAsUserController.cs                   - extra cast menu entry per user ("Eettafel TV (Mom)")
     SubtitleTiming.cs, SubtitleTimingFilter.cs - timing choices in the subtitle menu; shifts the .vtt served
     ReceiverReports.cs, ReceiverReportFilter.cs - drops the receiver's position-0 reports for items not playing
+    ReadyScreenFilter.cs                      - keeps chosen libraries off the ready screen
     ReadyScreenHold.cs                        - keeps the ready screen off a video being replaced (pure, unit-tested)
     SubtitlePrefetcher.cs                     - has the server extract embedded subtitles early; PlayQueue
     ChromecastSessionController.cs            - ISessionController: Jellyfin commands -> connectsdk commands,
@@ -1325,6 +1326,24 @@ credits, the last episode, going back into an intro and into credits, resuming p
 skipping off. "Cast as" in both layouts, switching while connected, history on the right account,
 403 for non-admins; the select also with real taps in Safari on iOS 18.2 (simulator). **Not tested:** the
 iPhone/iPad app itself.
+
+### 0.1.10.1 (2026-12-27): choosing which libraries the ready screen shows
+
+The receiver's `setRandomUserBackdrop` asks `GET /Items` for one random movie or series with a
+backdrop, on opening the ready screen and every 30 s. It only limits the rating (PG-13), and items
+without a rating pass that. `ReadyScreenFilter` (an `IStartupFilter`, receiver tokens only) picks the
+item itself from the libraries that aren't in `ReadyScreenHiddenLibraryIds` and adds it to the request
+as `ids`; Jellyfin still answers, so its access checks, CORS headers and DTOs stay. Nothing to pick, or
+an error: a random id, so an empty answer and a plain background, never a hidden library.
+- `TopParentIds` = the `PhysicalFolderIds` of the user's libraries minus those of hidden ones. Setting
+  it skips the server's own "libraries this user can see" step, hence starting from the user's libraries.
+- Details of an opened item (`DisplayContent`) are not filtered: that's a deliberate action.
+- Hidden, not shown, libraries are stored, so a new library is shown.
+
+Verified on Eettafel TV with request logging: 8 picks each with one library hidden, the other hidden
+(never the hidden one) and both hidden (empty answers). `POST /Chromecast/Devices/{id}/Test` makes the
+receiver pick a new one at once. When deploying a test build, stop the server *before* copying the
+DLLs: replacing them under a running server crashes it ("Bad IL range").
 
 ### Still open
 

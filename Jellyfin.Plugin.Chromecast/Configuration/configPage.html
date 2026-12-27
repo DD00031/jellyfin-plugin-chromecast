@@ -39,6 +39,12 @@
                     </div>
 
                     <div class="verticalSection">
+                        <h3>Libraries on the ready screen</h3>
+                        <div class="fieldDescription" style="margin-bottom:1em;">While nothing plays, the TV shows pictures of random movies and shows. Untick a library to keep it off that screen, whoever is casting. You can still cast from it, and the TV still shows an item's page when you open it. With everything unticked, the background stays plain.</div>
+                        <div id="ChromecastReadyLibraries"></div>
+                    </div>
+
+                    <div class="verticalSection">
                         <h3>Settings</h3>
                     </div>
 
@@ -271,6 +277,50 @@
                     });
                 }
 
+                function renderReadyLibraries(page, config) {
+                    const list = page.querySelector('#ChromecastReadyLibraries');
+                    const hidden = (config.ReadyScreenHiddenLibraryIds || []).map(plainId);
+                    // Only movies and shows ever appear there.
+                    const never = ['music', 'musicvideos', 'books', 'boxsets', 'playlists', 'livetv', 'photos'];
+                    return ApiClient.getVirtualFolders().then(function (folders) {
+                        list.textContent = '';
+                        folders.filter(function (folder) {
+                            return never.indexOf(folder.CollectionType) === -1;
+                        }).forEach(function (folder) {
+                            const label = el('label', null, 'display:flex;align-items:center;gap:.6em;margin:.4em 0;');
+                            const box = el('input');
+                            box.type = 'checkbox';
+                            box.className = 'chromecastReadyLibrary';
+                            box.dataset.libraryId = folder.ItemId;
+                            box.checked = hidden.indexOf(plainId(folder.ItemId)) === -1;
+                            label.appendChild(box);
+                            label.appendChild(el('span', folder.Name));
+                            list.appendChild(label);
+                        });
+                    }, function () {
+                        list.textContent = 'Could not load the list of libraries.';
+                    });
+                }
+
+                function plainId(id) {
+                    return String(id).replace(/-/g, '').toLowerCase();
+                }
+
+                function collectHiddenLibraries(page, config) {
+                    // Keep choices for libraries that aren't listed, so a failed load loses nothing.
+                    const boxes = Array.from(page.querySelectorAll('.chromecastReadyLibrary'));
+                    const listed = boxes.map(function (box) {
+                        return plainId(box.dataset.libraryId);
+                    });
+                    return (config.ReadyScreenHiddenLibraryIds || []).filter(function (id) {
+                        return listed.indexOf(plainId(id)) === -1;
+                    }).concat(boxes.filter(function (box) {
+                        return !box.checked;
+                    }).map(function (box) {
+                        return box.dataset.libraryId;
+                    }));
+                }
+
                 function collectCastAsUsers(page, config) {
                     const boxes = Array.from(page.querySelectorAll('.chromecastCastAsUser'));
                     if (!boxes.length) {
@@ -321,7 +371,7 @@
                         page.querySelector('#SkipIntros').checked = config.SkipIntros;
                         page.querySelector('#SkipCredits').checked = config.SkipCredits;
                         page.querySelector('#RemoteScreen').value = config.RemoteScreen || 'off';
-                        Promise.all([loadDevices(page, config), renderCastAsUsers(page, config)]).then(function () {
+                        Promise.all([loadDevices(page, config), renderCastAsUsers(page, config), renderReadyLibraries(page, config)]).then(function () {
                             Dashboard.hideLoadingMsg();
                         });
                     });
@@ -346,6 +396,7 @@
                         config.SkipCredits = page.querySelector('#SkipCredits').checked;
                         config.RemoteScreen = page.querySelector('#RemoteScreen').value;
                         config.CastAsUserIds = collectCastAsUsers(page, config);
+                        config.ReadyScreenHiddenLibraryIds = collectHiddenLibraries(page, config);
 
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);

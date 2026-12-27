@@ -22,6 +22,7 @@ public class PluginConfiguration : BasePluginConfiguration
         StreamingBitrateMbps = 20;
         LastCastTargets = [];
         DeviceSettings = [];
+        ReadyScreenHiddenLibraryIds = [];
         CastAsMenu = false;
         CastAsUserIds = [];
         SkipIntros = false;
@@ -98,6 +99,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets per-Chromecast choices made in the settings page (custom name, hidden).
     /// </summary>
     public ChromecastDeviceSettings[] DeviceSettings { get; set; }
+
+    /// <summary>
+    /// Gets or sets the libraries whose pictures stay off the ready screen; empty (the default) to
+    /// show all the casting user can see. Hidden rather than shown ones, so a new library is shown.
+    /// </summary>
+    public System.Guid[] ReadyScreenHiddenLibraryIds { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether administrators get a "Cast as" choice in the web
