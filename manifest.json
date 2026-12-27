@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.10.1",
+        "changelog": "New: choose which libraries appear on the \"ready to cast\" screen. Untick a library in the plugin settings to keep its pictures off the TV while nothing plays, whoever is casting.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.10.1/Jellyfin.Plugin.Chromecast_0.1.10.1.zip",
+        "checksum": "c0ffb78e5b5ac4d10b02f0c3c5f78af4",
+        "timestamp": "2026-12-27T10:13:56.0000000Z"
+      },
+      {
         "version": "0.1.10.0",
         "changelog": "New: skip intros and credits while casting (two separate settings, off by default). Uses the times found by a plugin such as Intro Skipper; skipping the credits goes to the next episode and marks the episode as watched. New: \"Cast as\" in the cast menu, so administrators can choose there whose account to cast with (off by default; turn it on in the settings). Changed: subtitle timing is now off by default for new installs and marked as a workaround, because the video reloads after every change.",
         "targetAbi": "12.0.0.0",

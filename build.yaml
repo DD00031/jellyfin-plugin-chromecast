@@ -1,7 +1,7 @@
 ---
 name: "Chromecast"
 guid: "06afff54-6a74-4e08-9d50-9fa63803c73d"
-version: "0.1.10.0"
+version: "0.1.10.1"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DD00031"
@@ -17,6 +17,8 @@ category: "General"
 artifacts:
 - "Jellyfin.Plugin.Chromecast.dll"
 changelog: >
+  0.1.10.1: New: choose which libraries appear on the "ready to cast" screen. Untick a library in the plugin settings to keep its pictures off the TV while nothing plays, whoever is casting.
+
   0.1.10.0: New: skip intros and credits while casting (two separate settings, off by default). Uses the times found by a plugin such as Intro Skipper; skipping the credits goes to the next episode and marks the episode as watched. New: "Cast as" in the cast menu, so administrators can choose there whose account to cast with (off by default; turn it on in the settings). Changed: subtitle timing is now off by default for new installs and marked as a workaround, because the video reloads after every change.
 
   0.1.9.0: New: an optional remote control screen with larger controls and the same layout on phones, tablets and computers. It opens by itself when you start casting. Choose it under Remote control screen in the plugin settings: with the video's artwork as background, or in the style of the NeutralFin theme. Reload the page or restart the app after changing it. Jellyfin's own remote stays the default.
