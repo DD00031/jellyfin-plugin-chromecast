@@ -148,6 +148,9 @@ if the server can't find it by itself.
   `Address already in use` when the plugin looks for devices, another program on the server is using
   the discovery port (5353); on TrueNAS, turning off its mDNS service solved that for one user. You can
   also add the Chromecast by its IP address instead.
+- **A video freezes a few seconds after it starts.** Seen once, on a single episode with a separate
+  subtitle file; the cause isn't known. Cast it with subtitles off or with another subtitle track. The
+  original subtitles may work again after that. Starting a few minutes in also helped.
 - **Very long play queues.** A Chromecast only accepts a limited amount of data at once, so when you
   start far down a list of several hundred items, the ones furthest before it are left out. Everything
   after it is always there.

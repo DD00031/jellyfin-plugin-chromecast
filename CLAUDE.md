@@ -1397,6 +1397,23 @@ addresses; the settings page in the dashboard. With the normal build: no duplica
 **Not tested:** a real VPN or other subnet, a host name that resolves to a Chromecast, a device that only
 answers on 8009 (unit-tested), speaker groups (they use other ports, so can't be added).
 
+The test Mac later had a VPN on (default route via `utun`): the search found nothing, as before, but
+Eettafel TV was found and cast to by address.
+
+### Not reproduced (2026-12-31): one episode froze ~4 s after the start
+
+Reported on the main server (Woonkamer TV, receiver 1.3.2, HEVC to h264_qsv, embedded English and external
+Dutch SubRip). Every start from 0 froze with the Dutch subtitles; subtitles off worked, English worked, and
+then Dutch worked too. Jellyfin and the plugin logged no error, and it wasn't the intro skipping (that logs
+"Skipping the ..."). README has a note with the workaround.
+
+Tried on Eettafel TV with a similar episode (HEVC 10-bit, AC-3, both subtitles) and a build that delayed the
+`.vtt` responses; it played on every time: normal files, Dutch 12 s late, English 60 s late, both 60 s late, a
+Dutch file with overlapping/reversed/zero-length cues in Latin-1, and a missing Dutch file (404). The
+receiver fetches every text track when it loads, also with subtitles off. **Not tried:** Quick Sync encoding,
+the real episode, media on the rclone mount. If it comes back: verbose logging, plus the ffmpeg log without
+`-ss` of an attempt left frozen for 30 s.
+
 ### Still open
 
 - **The stable receiver is fine again (checked 2026-12-10).** Upstream tagged v1.3.2 on
