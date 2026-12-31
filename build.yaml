@@ -1,7 +1,7 @@
 ---
 name: "Chromecast"
 guid: "06afff54-6a74-4e08-9d50-9fa63803c73d"
-version: "0.1.10.2"
+version: "0.1.11.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 owner: "DD00031"
@@ -17,6 +17,8 @@ category: "General"
 artifacts:
 - "Jellyfin.Plugin.Chromecast.dll"
 changelog: >
+  0.1.11.0: New: add a Chromecast by its IP address, for one the server can't find by itself, such as on another network over a VPN. Enter the address in the plugin settings; the name is filled in automatically.
+
   0.1.10.2: Fixed: albums, playlists and other longer lists did not play. The Chromecast or speaker opened Jellyfin but nothing started, because the list was sent with more data than a Chromecast accepts.
 
   0.1.10.1: New: choose which libraries appear on the "ready to cast" screen. Untick a library in the plugin settings to keep its pictures off the TV while nothing plays, whoever is casting.

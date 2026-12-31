@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/DD00031/jellyfin-plugin-chromecast/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "0.1.11.0",
+        "changelog": "New: add a Chromecast by its IP address, for one the server can't find by itself, such as on another network over a VPN. Enter the address in the plugin settings; the name is filled in automatically.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/DD00031/jellyfin-plugin-chromecast/releases/download/v0.1.11.0/Jellyfin.Plugin.Chromecast_0.1.11.0.zip",
+        "checksum": "e14780ad4960ced387487f42a726ed02",
+        "timestamp": "2026-12-31T11:39:51.0000000Z"
+      },
+      {
         "version": "0.1.10.2",
         "changelog": "Fixed: albums, playlists and other longer lists did not play. The Chromecast or speaker opened Jellyfin but nothing started, because the list was sent with more data than a Chromecast accepts.",
         "targetAbi": "12.0.0.0",
