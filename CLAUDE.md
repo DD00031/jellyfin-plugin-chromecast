@@ -117,7 +117,7 @@ matching the receiver's `PlayRequest` interface):
 
 ```json
 {
-  "items": [ /* full BaseItemDto objects, not just IDs - the receiver reads metadata directly from these */ ],
+  "items": [ /* Id, ServerId, Name, Type, MediaType, IsFolder of each; the receiver fetches the rest */ ],
   "startPositionTicks": 0,
   "mediaSourceId": "...",
   "audioStreamIndex": 1,
@@ -215,6 +215,7 @@ Jellyfin.Plugin.Chromecast/
     RemoteScreen.cs, RemoteScreenFilter.cs    - adds those scripts to index.html; WebScript.cs, ResponseRewriter.cs
   Session/
     RemoteSubscriptions.cs                    - connect/disconnect detection logic (pure, unit-tested)
+    QueueBatches.cs                           - splits a long play queue over several messages (pure, unit-tested)
     PlayRequestGate.cs                        - one PlayNow in flight at a time (pure, unit-tested)
     TrackCarryOver.cs                         - matching audio/subtitle tracks for the next item (pure, unit-tested)
     SegmentSkip.cs                            - when to skip an intro or credits (pure, unit-tested)
@@ -1345,7 +1346,32 @@ Verified on Eettafel TV with request logging: 8 picks each with one library hidd
 receiver pick a new one at once. When deploying a test build, stop the server *before* copying the
 DLLs: replacing them under a running server crashes it ("Bad IL range").
 
-### Still open
+### RESOLVED (2026-12-31, 0.1.10.2): albums and other long lists did not play (issue 2)
+
+Reported for a Google Home speaker, but it is not about speakers: a Chromecast closes the connection
+on a CastV2 message over 64 KB, and every item was sent as a full `BaseItemDto` (4.8 KB for a bare test
+track, more with real tags; video items are larger). Reproduced on Eettafel TV with 0.1.10.1: 9 tracks
+play, 19 give `Error in receive loop: Unable to read beyond the end of the stream` and a broken pipe.
+
+- Items are now sent as the six fields jellyfin-web's Chrome sender sends (`ToStub`, ~160 bytes). The
+  receiver fetches the item by id before playing it (`onStopPlayerBeforePlaybackDone`, "Only item.Id
+  needs to be set"). The older claim in this file that it reads metadata from the list was wrong.
+- Longer lists are split (`QueueBatches`, unit-tested, 48 KB of items each): a PlayNow with the items
+  around the one to start with, then PlayLast messages. The receiver plays from the first message, so
+  if the start item doesn't fit in a message that begins at the top, the items furthest before it are
+  left out (and out of `PlayQueue`). The server expands albums and playlists before the plugin sees
+  them, so lists of hundreds of items are normal.
+
+Verified on Eettafel TV and a Nest Mini with generated FLAC albums (12 and 600 tracks): start mid-list,
+next/previous, tracks following each other, stepping across a message boundary (TV), adding 20 to the
+queue (TV), and episodes with subtitles (TV). Beware when testing the boundary: a start index that causes
+items to be left out moves it.
+
+**Not fixed, not caused by this:** on the Nest Mini, seeking in a FLAC track often makes playback stop
+or hang instead of reaching the next track (4 of 4 without a seek table at 35 of 40 s, 2 of 3 with one;
+0.1.10.1 fails too). Same files on the TV and MP3 on the speaker are fine, and so are FLAC tracks nobody
+seeks in. The plugin only forwards `Seek`; the cause wasn't looked into further.
+
 
 - **The stable receiver is fine again (checked 2026-12-10).** Upstream tagged v1.3.2 on
   2026-10-17 (contains the external-subtitle fix `6be49ae`); its publish workflow deploys tags to

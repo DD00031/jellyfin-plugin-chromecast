@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.Chromecast.Cast;
 using Jellyfin.Plugin.Chromecast.Session;
@@ -74,6 +76,37 @@ public class ReceiverMessageTests
         Assert.Equal("Caminandes", item.GetProperty("Name").GetString());
         Assert.True(item.TryGetProperty("Id", out _));
         Assert.False(item.TryGetProperty("name", out _));
+    }
+
+    // Full details of an album's tracks went over the 64 KB a Chromecast accepts, and it closed the
+    // connection. The receiver only needs the id and looks up the rest itself.
+    [Fact]
+    public void OnlyAFewFieldsOfEachItemAreSent()
+    {
+        var item = Item(MovieId, "Track");
+        item.Overview = new string('x', 10_000);
+        item.MediaSources = [new MediaSourceInfo { Id = "src" }];
+
+        var options = ChromecastSessionController.BuildPlayNowOptions([item], new PlayRequest { ItemIds = [MovieId] });
+
+        Assert.Equal(
+            ["Id", "ServerId", "Name", "Type", "MediaType", "IsFolder"],
+            options.Items[0].EnumerateObject().Select(p => p.Name));
+    }
+
+    [Fact]
+    public void ALongQueueIsSentInMessagesAChromecastAccepts()
+    {
+        var items = Enumerable.Range(0, 2000).Select(i => Item(Guid.NewGuid(), $"Nummer {i} – 客厅")).ToList();
+        var options = ChromecastSessionController.BuildPlayNowOptions(items, new PlayRequest { ItemIds = [MovieId], StartIndex = 1500, StartPositionTicks = 600 });
+
+        var messages = ChromecastSessionController.GetMessages(options, ChromecastSessionController.SplitItems(options)).ToList();
+
+        Assert.All(messages, m => Assert.InRange(Encoding.UTF8.GetByteCount(ConnectSdkChannel.BuildEnvelope("PlayNow", MovieId, "token", "http://server", "TV", m, null)), 1, 60_000));
+        Assert.Equal(items[1500].Name, messages[0].Items[messages[0].StartIndex!.Value].GetProperty("Name").GetString());
+        Assert.Equal(600, messages[0].StartPositionTicks);
+        Assert.All(messages.Skip(1), m => Assert.True(m.StartIndex is null && m.StartPositionTicks is null));
+        Assert.Equal(items[^1].Name, messages[^1].Items[^1].GetProperty("Name").GetString());
     }
 
     [Fact]

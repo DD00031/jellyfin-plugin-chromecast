@@ -43,13 +43,13 @@ public sealed class ConnectSdkStatusMessage
 public sealed class PlayNowOptions
 {
     /// <summary>
-    /// Gets or sets the items to play, as full DTOs - the receiver reads item metadata directly
-    /// from these rather than fetching them itself. Pre-serialized to <see cref="JsonElement"/>
+    /// Gets or sets the items to play: a few fields of each, the receiver fetches the rest itself.
+    /// Pre-serialized to <see cref="JsonElement"/>
     /// (with Jellyfin's normal PascalCase API casing, not this envelope's camelCase) by the
-    /// caller, since each <c>BaseItemDto</c> must keep the exact field names/casing a real
+    /// caller, since each item must keep the exact field names/casing a real
     /// <c>GET /Items</c> response would use - the receiver's TS code reads these as genuine
-    /// Jellyfin API DTOs, not as this envelope's own camelCase wrapper fields. Serializing a
-    /// nested BaseItemDto through the same camelCase options as the rest of this envelope would
+    /// Jellyfin API DTOs, not as this envelope's own camelCase wrapper fields. Serializing
+    /// a nested item through the same camelCase options as the rest of this envelope would
     /// silently rename every one of its properties and the receiver would fail to read them.
     /// </summary>
     public required IReadOnlyList<JsonElement> Items { get; set; }

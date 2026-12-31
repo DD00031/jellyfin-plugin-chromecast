@@ -132,7 +132,12 @@ show Jellyfin's ready screen on it for a few seconds.
 - **A Chromecast is missing from the menu.** The server and the Chromecast must be on the same
   network, and the server must not be behind a VPN that hides local devices. A Chromecast powered
   from the TV's USB port is off when the TV is off. One that is switched off leaves the menu after
-  about a minute and comes back within half a minute of being switched on.
+  about a minute and comes back within half a minute of being switched on. If the server log says
+  `Address already in use` when the plugin looks for devices, another program on the server is using
+  the discovery port (5353); on TrueNAS, turning off its mDNS service solved that for one user.
+- **Very long play queues.** A Chromecast only accepts a limited amount of data at once, so when you
+  start far down a list of several hundred items, the ones furthest before it are left out. Everything
+  after it is always there.
 - **After updating Jellyfin**, the plugin normally keeps working. This repository checks itself
   against every new Jellyfin release daily and opens an issue if a release breaks it.
 

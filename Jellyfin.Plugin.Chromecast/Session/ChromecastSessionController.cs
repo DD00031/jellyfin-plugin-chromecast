@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -471,12 +472,17 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return;
         }
 
-        var dtoOptions = new DtoOptions(true);
-
-        var items = command.ItemIds
+        var found = command.ItemIds
             .Select(id => _libraryManager.GetItemById(id))
             .Where(item => item is not null)
-            .Select(item => _dtoService.GetBaseItemDto(item!, dtoOptions, user))
+            .ToList();
+
+        // Only the item to start with needs its details (its media source); see ToStub.
+        var startIndex = GetStartIndex(command, found.Count);
+        var dtoOptions = new DtoOptions(true);
+        var stubOptions = new DtoOptions(false) { EnableImages = false, EnableUserData = false };
+        var items = found
+            .Select((item, index) => _dtoService.GetBaseItemDto(item!, index == startIndex ? dtoOptions : stubOptions, user))
             .ToList();
 
         if (items.Count == 0)
@@ -1165,7 +1171,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return false;
         }
 
-        // The receiver keeps its own internal queue from the full item list (like jellyfin-web's
+        // The receiver keeps its own internal queue from the item list (like jellyfin-web's
         // Chrome sender does), so NextTrack/PreviousTrack below are just forwarded commands -
         // this controller does not need to track queue position itself.
         await StopForUserSwitchAsync(user).ConfigureAwait(false);
@@ -1175,7 +1181,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             return false;
         }
 
-        _logger.LogInformation("Casting {Count} item(s) starting with {ItemName} to {DeviceName}", items.Count, items[0].Name, _receiver.Name);
+        _logger.LogInformation("Casting {Count} item(s) starting with {ItemName} to {DeviceName}", items.Count, items[GetStartIndex(command, items.Count)].Name, _receiver.Name);
 
         var (transportId, launched) = await EnsureReceiverAppAsync(client, cancellationToken).ConfigureAwait(false);
         if (transportId is null)
@@ -1201,6 +1207,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
         }
 
         var queue = GetReceiverQueue(items, controllingUser);
+        var batches = SplitItems(options);
+        if (batches[0].Start > 0)
+        {
+            queue.RemoveRange(0, batches[0].Start);
+            _logger.LogInformation("The queue is too long to send as a whole; leaving out the first {Count} item(s) before the one to start with", batches[0].Start);
+        }
+
         if (!launched)
         {
             await HoldReadyScreenAsync().ConfigureAwait(false);
@@ -1219,12 +1232,12 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
         // Playing the same item again: its reports mean something from here on.
         _stoppedItemId = _stoppedItemId == items[GetStartIndex(command, items.Count)].Id ? Guid.Empty : _stoppedItemId;
-        await _connectSdkChannel.SendCommandAsync("PlayNow", controllingUser.Id, accessToken, _serverAddress, _receiver.Name, options, transportId).ConfigureAwait(false);
+        await SendItemsAsync(_connectSdkChannel, "PlayNow", controllingUser.Id, accessToken, options, batches, transportId).ConfigureAwait(false);
         _showingDetails = false;
         _ignoreNextStop = isTransfer;
         if (_ignoreNextStop)
         {
-            _logger.LogInformation("Playback of {ItemName} was transferred to {DeviceName} from a player in the app", items[0].Name, _receiver.Name);
+            _logger.LogInformation("Playback of {ItemName} was transferred to {DeviceName} from a player in the app", items[GetStartIndex(command, items.Count)].Name, _receiver.Name);
         }
 
         return true;
@@ -1326,8 +1339,53 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             _queue.Append(items.Select(i => i.Id));
         }
 
+        // Nothing starts playing here, so a start index has no meaning.
         var options = BuildPlayNowOptions(items, command);
-        return _connectSdkChannel.SendCommandAsync(receiverCommand, _mintedTokenUserId, _mintedAccessToken, _serverAddress, _receiver.Name, options, _appTransportId);
+        options.StartIndex = null;
+        return SendItemsAsync(_connectSdkChannel, receiverCommand, _mintedTokenUserId, _mintedAccessToken, options, SplitItems(options), _appTransportId);
+    }
+
+    internal static IReadOnlyList<(int Start, int Count)> SplitItems(PlayNowOptions options)
+        => QueueBatches.Split(options.Items.Select(i => Encoding.UTF8.GetByteCount(i.GetRawText())).ToList(), options.StartIndex ?? 0);
+
+    /// <summary>
+    /// Sends a play or queue command, spread over several messages when the list is long: the
+    /// Chromecast closes the connection on a message over 64 KB. The receiver adds PlayLast (and
+    /// PlayNext) items at the end of its queue, so the order is kept.
+    /// </summary>
+    private async Task SendItemsAsync(ConnectSdkChannel channel, string command, Guid userId, string accessToken, PlayNowOptions options, IReadOnlyList<(int Start, int Count)> batches, string transportId)
+    {
+        foreach (var batch in GetMessages(options, batches))
+        {
+            await channel.SendCommandAsync(command, userId, accessToken, _serverAddress, _receiver.Name, batch, transportId).ConfigureAwait(false);
+            command = "PlayLast";
+        }
+    }
+
+    /// <summary>The options of each message: the first starts playback, the others only add items.</summary>
+    internal static IEnumerable<PlayNowOptions> GetMessages(PlayNowOptions options, IReadOnlyList<(int Start, int Count)> batches)
+    {
+        for (var i = 0; i < batches.Count; i++)
+        {
+            var (start, count) = batches[i];
+            var items = options.Items.Skip(start).Take(count).ToList();
+            if (i > 0)
+            {
+                yield return new PlayNowOptions { Items = items };
+                continue;
+            }
+
+            var startIndex = (options.StartIndex ?? 0) - start;
+            yield return new PlayNowOptions
+            {
+                Items = items,
+                StartIndex = startIndex <= 0 ? null : startIndex,
+                StartPositionTicks = options.StartPositionTicks,
+                MediaSourceId = options.MediaSourceId,
+                AudioStreamIndex = options.AudioStreamIndex,
+                SubtitleStreamIndex = options.SubtitleStreamIndex
+            };
+        }
     }
 
     internal static PlayNowOptions BuildPlayNowOptions(List<BaseItemDto> items, PlayRequest command)
@@ -1339,7 +1397,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             // PascalCase, matching Jellyfin's normal API casing - see the XML doc on
             // PlayNowOptions.Items for why this must not go through the envelope's camelCase
             // serializer options.
-            Items = items.Select(item => JsonSerializer.SerializeToElement(item, ApiJsonOptions)).ToList(),
+            Items = items.Select(item => JsonSerializer.SerializeToElement(ToStub(item), ApiJsonOptions)).ToList(),
             StartIndex = startIndex == 0 ? null : startIndex,
             StartPositionTicks = command.StartPositionTicks,
             MediaSourceId = ResolveMediaSourceId(items[startIndex], command.MediaSourceId, command.AudioStreamIndex, command.SubtitleStreamIndex),
@@ -1347,6 +1405,21 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
             SubtitleStreamIndex = command.SubtitleStreamIndex
         };
     }
+
+    /// <summary>
+    /// The same few fields jellyfin-web's Chrome sender sends. The receiver looks up the item by its
+    /// id before playing it (<c>onStopPlayerBeforePlaybackDone</c>); full items made the message for
+    /// an album larger than a Chromecast accepts.
+    /// </summary>
+    private static object ToStub(BaseItemDto item) => new
+    {
+        item.Id,
+        item.ServerId,
+        item.Name,
+        item.Type,
+        item.MediaType,
+        item.IsFolder
+    };
 
     /// <summary>
     /// Jellyfin's PlaybackInfo only honors a requested audio/subtitle stream index when the same
