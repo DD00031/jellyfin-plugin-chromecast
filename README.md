@@ -6,9 +6,10 @@
 
 Cast from **any** Jellyfin app to a Chromecast, including the iPhone, iPad and Mac apps.
 
-Jellyfin's own cast button only works in Chrome and on Android. This plugin runs on your Jellyfin
-server instead, finds the Chromecasts on your network and adds them to the cast menu every Jellyfin
-app already has. Pick one, press Play, and it plays on the TV.
+Jellyfin's own cast button only works in Chrome and on Android, and does not always work with older
+devices (such as the Chromecast 3rd gen). This plugin runs on your Jellyfin server instead, finds the
+Chromecasts on your network and adds them to the cast menu every Jellyfin app already has. Pick one,
+press Play, and it plays on the TV.
 
 > **Status: early public test release (0.1.10.1).** It works day to day on real Chromecast
 > hardware with the iOS, macOS and web apps, but it is young. Please
