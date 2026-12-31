@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
@@ -42,15 +43,21 @@ public sealed class ChromecastDiscoveryManager : IDisposable
     private readonly IUserDataManager _userDataManager;
     private readonly SubtitlePrefetcher _subtitlePrefetcher;
     private readonly IMediaSegmentManager _segmentManager;
+    private readonly ManualDevices _manualDevices;
     private readonly ChromecastLocator _locator;
     private readonly ConcurrentDictionary<string, DateTime> _lastSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _missedScans = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ChromecastReceiver> _receivers = new(StringComparer.OrdinalIgnoreCase);
+
+    // When the mDNS search last found each device, and the settings address each other one came from.
+    private readonly ConcurrentDictionary<string, DateTime> _foundBySearch = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _addedByAddress = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _addDeviceLock = new(1, 1);
     private readonly Timer _staleSweepTimer;
     private static readonly TimeSpan ScanTime = TimeSpan.FromSeconds(3);
 
     private readonly CancellationTokenSource _loopCts = new();
+    private IReadOnlyList<string> _appliedAddresses;
     private bool _disposed;
 
     /// <summary>
@@ -65,7 +72,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         IServerApplicationHost appHost,
         IUserDataManager userDataManager,
         SubtitlePrefetcher subtitlePrefetcher,
-        IMediaSegmentManager segmentManager)
+        IMediaSegmentManager segmentManager,
+        ManualDevices manualDevices)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastDiscoveryManager>();
@@ -77,6 +85,8 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         _userDataManager = userDataManager;
         _subtitlePrefetcher = subtitlePrefetcher;
         _segmentManager = segmentManager;
+        _manualDevices = manualDevices;
+        _appliedAddresses = GetManualAddresses();
 
         // The locator logs several Information lines per scan (every 30 s, forever) - only show
         // them when the plugin's "Verbose logging" setting is on.
@@ -129,7 +139,10 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), _loopCts.Token).ConfigureAwait(false);
-                await ProcessReceiverAsync(receiver).ConfigureAwait(false);
+                if (_receivers.ContainsKey(deviceId))
+                {
+                    await ProcessReceiverAsync(receiver).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -147,17 +160,17 @@ public sealed class ChromecastDiscoveryManager : IDisposable
         {
             try
             {
-                // By default the locator listens for 400 ms and stops as soon as *any* device has
-                // answered, so with several Chromecasts a slower one is regularly missed - often
-                // enough in a row to be dropped from the cast menu. One full-length listen instead.
-                var receivers = await _locator.FindReceiversAsync(ScanTime, ScanTime, ScanTime).ConfigureAwait(false);
-                var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var receiver in receivers)
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var lookup = _manualDevices.LookUpAsync(GetManualAddresses(), cancellationToken);
+                foreach (var receiver in await SearchAsync().ConfigureAwait(false))
                 {
-                    seen.Add(GetStableDeviceId(receiver));
+                    var deviceId = GetStableDeviceId(receiver);
+                    seen.Add(deviceId);
+                    _foundBySearch[deviceId] = DateTime.UtcNow;
                     await ProcessReceiverAsync(receiver).ConfigureAwait(false);
                 }
 
+                await ProcessManualDevicesAsync(await lookup.ConfigureAwait(false), seen).ConfigureAwait(false);
                 await CheckUnseenDevicesAsync(seen).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -177,6 +190,99 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             {
                 break;
             }
+        }
+    }
+
+    /// <summary>
+    /// Searches the local network. A failure (another program holding the mDNS port, for example)
+    /// must not keep the Chromecasts entered by address from being checked.
+    /// </summary>
+    private async Task<IEnumerable<ChromecastReceiver>> SearchAsync()
+    {
+        try
+        {
+            // By default the locator listens for 400 ms and stops as soon as *any* device has
+            // answered, so with several Chromecasts a slower one is regularly missed - often
+            // enough in a row to be dropped from the cast menu. One full-length listen instead.
+            return await _locator.FindReceiversAsync(ScanTime, ScanTime, ScanTime).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Error during Chromecast discovery scan, will retry next cycle");
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<string> GetManualAddresses() => ManualDevices.Clean(GetConfig().ManualAddresses);
+
+    /// <summary>
+    /// Adds the Chromecasts found at the addresses in the settings, and removes the ones whose
+    /// address was taken out or now belongs to another device.
+    /// </summary>
+    /// <param name="devices">The results of looking up the addresses.</param>
+    /// <param name="seen">The devices the search just found; the ones added here are added to it.</param>
+    private async Task ProcessManualDevicesAsync(IReadOnlyList<ManualDevice> devices, HashSet<string> seen)
+    {
+        // The settings can have changed during the lookup.
+        var addresses = GetManualAddresses();
+        foreach (var device in devices)
+        {
+            if (device.Receiver is null || !addresses.Contains(device.Address, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var deviceId = GetStableDeviceId(device.Receiver);
+            _addedByAddress[deviceId] = device.Address;
+            foreach (var previous in _addedByAddress.Where(a => a.Value == device.Address && a.Key != deviceId))
+            {
+                await ForgetManualDeviceAsync(previous.Key).ConfigureAwait(false);
+            }
+
+            if (seen.Add(deviceId))
+            {
+                await ProcessReceiverAsync(device.Receiver).ConfigureAwait(false);
+            }
+        }
+
+        foreach (var removed in _addedByAddress.Where(a => !addresses.Contains(a.Value, StringComparer.OrdinalIgnoreCase)))
+        {
+            await ForgetManualDeviceAsync(removed.Key).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ForgetManualDeviceAsync(string deviceId)
+    {
+        _addedByAddress.TryRemove(deviceId, out _);
+
+        // The search finds it as well (it misses a device now and then, hence the margin).
+        if (_foundBySearch.TryGetValue(deviceId, out var found) && DateTime.UtcNow - found < TimeSpan.FromMinutes(5))
+        {
+            return;
+        }
+
+        await _addDeviceLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // First, so that it isn't put back when its session ends (OnSessionEnded).
+            _receivers.TryRemove(deviceId, out _);
+            foreach (var session in _sessionManager.Sessions.ToList())
+            {
+                var entry = session.SessionControllers.OfType<CastAsUserController>().FirstOrDefault();
+                if (entry is not null && string.Equals(entry.ChromecastDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    await EndCastAsEntryAsync(_sessionManager, entry).ConfigureAwait(false);
+                }
+                else if (session.SessionControllers.OfType<ChromecastSessionController>().Any() && string.Equals(session.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogInformation("Removed Chromecast {Name}: its address is no longer in the settings", session.DeviceName);
+                    await _sessionManager.ReportSessionEnded(session.Id).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            _addDeviceLock.Release();
         }
     }
 
@@ -209,6 +315,28 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             {
                 session.DeviceName = GetDisplayName(controller.ReceiverName, session.DeviceId);
             }
+        }
+
+        // Don't wait for the next scan when an address was added or taken out.
+        var addresses = GetManualAddresses();
+        if (!addresses.SequenceEqual(_appliedAddresses, StringComparer.OrdinalIgnoreCase))
+        {
+            _appliedAddresses = addresses;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var devices = await _manualDevices.LookUpAsync(addresses, _loopCts.Token).ConfigureAwait(false);
+                    await ProcessManualDevicesAsync(devices, _foundBySearch.Where(f => DateTime.UtcNow - f.Value < TimeSpan.FromMinutes(2)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error looking up the Chromecasts entered by address");
+                }
+            });
         }
 
         _ = Task.Run(async () =>
@@ -297,7 +425,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
     /// directly instead: if its cast port answers it is still there; if it is silent on two scans
     /// in a row (about a minute) it is unplugged or off, and leaves the cast menu.
     /// </summary>
-    private async Task CheckUnseenDevicesAsync(System.Collections.Generic.HashSet<string> seen)
+    private async Task CheckUnseenDevicesAsync(HashSet<string> seen)
     {
         foreach (var session in _sessionManager.Sessions.ToList())
         {
@@ -361,7 +489,7 @@ public sealed class ChromecastDiscoveryManager : IDisposable
             {
                 // Already tracked - just refresh the receiver info in case the IP changed, and
                 // clear any stale flag now that it has responded again.
-                controller.UpdateReceiver(receiver);
+                controller.UpdateReceiver(receiver, GetServerAddress(receiver));
                 existing!.DeviceName = GetDisplayName(receiver.Name, deviceId);
             }
             else

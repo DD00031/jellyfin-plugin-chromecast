@@ -22,6 +22,7 @@ public class PluginConfiguration : BasePluginConfiguration
         StreamingBitrateMbps = 20;
         LastCastTargets = [];
         DeviceSettings = [];
+        ManualAddresses = [];
         ReadyScreenHiddenLibraryIds = [];
         CastAsMenu = false;
         CastAsUserIds = [];
@@ -99,6 +100,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets per-Chromecast choices made in the settings page (custom name, hidden).
     /// </summary>
     public ChromecastDeviceSettings[] DeviceSettings { get; set; }
+
+    /// <summary>
+    /// Gets or sets the addresses (IPv4 or host name) of Chromecasts the search can't find, such as
+    /// ones reached over a VPN.
+    /// </summary>
+    public string[] ManualAddresses { get; set; }
 
     /// <summary>
     /// Gets or sets the libraries whose pictures stay off the ready screen; empty (the default) to

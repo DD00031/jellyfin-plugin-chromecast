@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Chromecast.Discovery;
 using Jellyfin.Plugin.Chromecast.Session;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Session;
@@ -21,14 +23,17 @@ namespace Jellyfin.Plugin.Chromecast.Api;
 public class ChromecastController : ControllerBase
 {
     private readonly ISessionManager _sessionManager;
+    private readonly ManualDevices _manualDevices;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChromecastController"/> class.
     /// </summary>
     /// <param name="sessionManager">Instance of the <see cref="ISessionManager"/> interface.</param>
-    public ChromecastController(ISessionManager sessionManager)
+    /// <param name="manualDevices">Instance of the <see cref="ManualDevices"/> class.</param>
+    public ChromecastController(ISessionManager sessionManager, ManualDevices manualDevices)
     {
         _sessionManager = sessionManager;
+        _manualDevices = manualDevices;
     }
 
     /// <summary>
@@ -62,6 +67,20 @@ public class ChromecastController : ControllerBase
     }
 
     /// <summary>
+    /// Checks the addresses entered in the settings.
+    /// </summary>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>What was found at each address.</returns>
+    [HttpGet("Addresses")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IEnumerable<ChromecastAddressInfo>>> GetAddresses(CancellationToken cancellationToken)
+    {
+        var addresses = ManualDevices.Clean(Plugin.Instance?.Configuration.ManualAddresses);
+        var devices = await _manualDevices.LookUpAsync(addresses, cancellationToken).ConfigureAwait(false);
+        return Ok(devices.Select(d => new ChromecastAddressInfo { Address = d.Address, State = d.State.ToString(), Name = d.Receiver?.Name }));
+    }
+
+    /// <summary>
     /// Shows Jellyfin's ready screen on a Chromecast for a few seconds.
     /// </summary>
     /// <param name="deviceId">The Chromecast's device id, from <see cref="GetDevices"/>.</param>
@@ -85,6 +104,21 @@ public class ChromecastController : ControllerBase
 
     private IEnumerable<ChromecastSessionController> GetControllers()
         => _sessionManager.Sessions.SelectMany(s => s.SessionControllers).OfType<ChromecastSessionController>();
+}
+
+/// <summary>
+/// What was found at an address entered in the settings.
+/// </summary>
+public class ChromecastAddressInfo
+{
+    /// <summary>Gets or sets the address as entered.</summary>
+    public string Address { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the result: Found, Unidentified, Unreachable or Invalid.</summary>
+    public string State { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the name of the Chromecast, if found.</summary>
+    public string? Name { get; set; }
 }
 
 /// <summary>

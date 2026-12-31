@@ -94,7 +94,7 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
     private readonly SemaphoreSlim _launchLock = new(1, 1);
 
     private ChromecastReceiver _receiver;
-    private readonly string _serverAddress;
+    private volatile string _serverAddress;
     private ChromecastClient? _client;
     private ConnectSdkChannel? _connectSdkChannel;
 
@@ -304,11 +304,13 @@ public sealed class ChromecastSessionController : ISessionController, IAsyncDisp
 
     /// <summary>
     /// Refreshes the known network location for this device after it responds to a fresh
-    /// discovery probe (its IP address may have changed via DHCP).
+    /// discovery probe (its IP address may have changed via DHCP, or it moved to another network
+    /// and needs another address for the server).
     /// </summary>
-    public void UpdateReceiver(ChromecastReceiver receiver)
+    public void UpdateReceiver(ChromecastReceiver receiver, string serverAddress)
     {
         _receiver = receiver;
+        _serverAddress = serverAddress;
         _stale = false;
     }
 

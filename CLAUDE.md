@@ -201,6 +201,7 @@ Jellyfin.Plugin.Chromecast/
   Discovery/
     ChromecastHost.cs                         - IHostedService owning the discovery manager's lifetime
     ChromecastDiscoveryManager.cs             - mDNS scan loop, registers/retires SessionInfo per device
+    ManualDevices.cs                          - looks up Chromecasts by the addresses in the settings (unit-tested)
   Cast/
     ConnectSdkChannel.cs                      - custom CastV2 channel for urn:x-cast:com.connectsdk
     ConnectSdkMessages.cs                     - DTOs for the connectsdk message shapes above
@@ -1372,6 +1373,31 @@ or hang instead of reaching the next track (4 of 4 without a seek table at 35 of
 0.1.10.1 fails too). Same files on the TV and MP3 on the speaker are fine, and so are FLAC tracks nobody
 seeks in. The plugin only forwards `Seek`; the cause wasn't looked into further.
 
+### 0.1.11.0 (2026-12-31): adding a Chromecast by IP address (issue 3)
+
+mDNS doesn't cross a routed VPN or subnet. Everything after finding the device already worked there (the
+reporter casts over Tailscale by publishing fake mDNS records). `ManualAddresses` holds IPv4 addresses or
+host names; `ManualDevices` looks them up every scan and right after a save.
+
+- `https://<ip>:8443/setup/eureka_info?params=name,device_info` gives the name, model and `ssdp_udn`, which is
+  the mDNS `id` with dashes. So a Chromecast found both ways has one device id, and its settings carry over.
+  `http://<ip>:8008/setup/eureka_info` is the fallback (no model). Asking for `params` on 8008 leaves the id out.
+- If only port 8009 answers, it is used after 3 lookups under an id made from the address, and keeps that id
+  until the server restarts; otherwise it would end up listed twice.
+- The mDNS result wins when both find a device in a scan. A failing search doesn't stop the lookups.
+- A removed address ends that Chromecast's session (and its cast-as entries), unless the search found it in the
+  last 5 minutes. `UpdateReceiver` now also gets the server address: a device can move between networks.
+- A client-side search is not possible: web pages have no mDNS or raw sockets, and the device's info page sends
+  no CORS header. An exit node doesn't give access to the LAN behind it; that takes a subnet router.
+
+Verified on the 12.4 test server with a build that ignored Eettafel TV in the search: found by address, cast,
+seek, pause, stop; through a TCP relay on the Mac (`relay.py`-style, ports 8009/8443/8008) as a stand-in for
+another network: cast, cut mid-video, out of the menu after 56 s, back 33 s after it returned; removal; wrong
+addresses; the settings page in the dashboard. With the normal build: no duplicates, also after a restart.
+**Not tested:** a real VPN or other subnet, a host name that resolves to a Chromecast, a device that only
+answers on 8009 (unit-tested), speaker groups (they use other ports, so can't be added).
+
+### Still open
 
 - **The stable receiver is fine again (checked 2026-12-10).** Upstream tagged v1.3.2 on
   2026-10-17 (contains the external-subtitle fix `6be49ae`); its publish workflow deploys tags to

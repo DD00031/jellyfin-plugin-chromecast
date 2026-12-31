@@ -18,6 +18,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
+        serviceCollection.AddSingleton<ManualDevices>();
         serviceCollection.AddHostedService<ChromecastHost>();
         serviceCollection.AddSingleton<IWebSocketListener, RemoteControlListener>();
         serviceCollection.AddSingleton<IStartupFilter, SubtitleTimingFilter>();

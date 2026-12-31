@@ -39,7 +39,8 @@ press Play, and it plays on the TV.
 ## What you need
 
 - Jellyfin server **12.0 or newer** (tested on 12.0 and 12.2).
-- A Chromecast or other Google Cast device on the **same local network** as the Jellyfin server.
+- A Chromecast or other Google Cast device on the **same local network** as the Jellyfin server. One on
+  another network, over a VPN for example, can be [added by its IP address](#good-to-know).
 
 ## Quick start
 
@@ -80,7 +81,8 @@ player on the phone.
 
 At the top is the list of **Chromecasts** the server has found, each with its status. There you
 can give one a different name for the cast menu, hide one you never cast to, and press **Test** to
-show Jellyfin's ready screen on it for a few seconds.
+show Jellyfin's ready screen on it for a few seconds. Below the list you can add one by its IP address
+if the server can't find it by itself.
 
 | Setting | What it does |
 |---|---|
@@ -129,12 +131,23 @@ show Jellyfin's ready screen on it for a few seconds.
   **Dashboard → Scheduled Tasks → Keyframe Extractor** and give it a daily schedule.
 - **"Google Cast unsupported" in the cast menu.** That line comes from the Jellyfin app itself and
   can't be removed by a plugin. Casting works regardless.
+- **A Chromecast on another network** (a VPN such as Tailscale or WireGuard, a separate VLAN, a travel
+  router). The automatic search doesn't reach those. Enter the Chromecast's IP address under *Add by IP
+  address* in the settings; after saving, the page shows whether it was found. Its name is filled in
+  automatically, and it joins and leaves the cast menu like any other.
+  - Give the Chromecast a fixed address in its router.
+  - The connection has to work both ways: the server must reach the Chromecast (port 8009, and 8443 or
+    8008 for its name), and the Chromecast must reach the server, because it fetches the video itself. With
+    Tailscale that takes a router that shares its network (a *subnet router*); an exit node is not enough.
+  - Jellyfin decides which of its own addresses the Chromecast gets. If that is the wrong one, set the
+    right one for that network under *Dashboard → Networking → Published server URIs*.
 - **A Chromecast is missing from the menu.** The server and the Chromecast must be on the same
   network, and the server must not be behind a VPN that hides local devices. A Chromecast powered
   from the TV's USB port is off when the TV is off. One that is switched off leaves the menu after
   about a minute and comes back within half a minute of being switched on. If the server log says
   `Address already in use` when the plugin looks for devices, another program on the server is using
-  the discovery port (5353); on TrueNAS, turning off its mDNS service solved that for one user.
+  the discovery port (5353); on TrueNAS, turning off its mDNS service solved that for one user. You can
+  also add the Chromecast by its IP address instead.
 - **Very long play queues.** A Chromecast only accepts a limited amount of data at once, so when you
   start far down a list of several hundred items, the ones furthest before it are left out. Everything
   after it is always there.

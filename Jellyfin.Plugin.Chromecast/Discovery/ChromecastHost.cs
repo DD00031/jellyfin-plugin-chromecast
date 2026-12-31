@@ -29,6 +29,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     private readonly IUserDataManager _userDataManager;
     private readonly SubtitlePrefetcher _subtitlePrefetcher;
     private readonly IMediaSegmentManager _segmentManager;
+    private readonly ManualDevices _manualDevices;
 
     private ChromecastDiscoveryManager? _manager;
     private bool _disposed;
@@ -46,6 +47,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
     /// <param name="subtitleEncoder">Instance of the <see cref="ISubtitleEncoder"/> interface.</param>
     /// <param name="configurationManager">Instance of the <see cref="IServerConfigurationManager"/> interface.</param>
     /// <param name="segmentManager">Instance of the <see cref="IMediaSegmentManager"/> interface.</param>
+    /// <param name="manualDevices">Instance of the <see cref="ManualDevices"/> class.</param>
     public ChromecastHost(
         ILoggerFactory loggerFactory,
         ISessionManager sessionManager,
@@ -56,7 +58,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         IUserDataManager userDataManager,
         ISubtitleEncoder subtitleEncoder,
         IServerConfigurationManager configurationManager,
-        IMediaSegmentManager segmentManager)
+        IMediaSegmentManager segmentManager,
+        ManualDevices manualDevices)
     {
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<ChromecastHost>();
@@ -67,6 +70,7 @@ public sealed class ChromecastHost : IHostedService, IDisposable
         _appHost = appHost;
         _userDataManager = userDataManager;
         _segmentManager = segmentManager;
+        _manualDevices = manualDevices;
         _subtitlePrefetcher = new SubtitlePrefetcher(subtitleEncoder, libraryManager, configurationManager, loggerFactory.CreateLogger<SubtitlePrefetcher>());
     }
 
@@ -91,7 +95,8 @@ public sealed class ChromecastHost : IHostedService, IDisposable
                 _appHost,
                 _userDataManager,
                 _subtitlePrefetcher,
-                _segmentManager);
+                _segmentManager,
+                _manualDevices);
 
             _manager.Start();
         }

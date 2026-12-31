@@ -21,6 +21,13 @@
                         <button is="emby-button" type="button" id="ChromecastRefreshDevices" class="raised emby-button" style="margin-top:.5em;">
                             <span>Refresh list</span>
                         </button>
+
+                        <div class="inputContainer" style="margin-top:1.5em;">
+                            <label class="inputLabel inputLabelUnfocused" for="ManualAddresses">Add by IP address</label>
+                            <textarea id="ManualAddresses" class="emby-textarea" rows="3" style="width:100%;box-sizing:border-box;" placeholder="192.168.8.50" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+                            <div class="fieldDescription">Only needed for a Chromecast the server can't find by itself, for example on another network that is connected through a VPN. One address per line. The name is filled in automatically. The Chromecast needs an address that doesn't change, and it must be able to reach the Jellyfin server as well.</div>
+                            <div id="ChromecastAddressResults" style="margin-top:.5em;"></div>
+                        </div>
                     </div>
 
                     <div class="verticalSection">
@@ -256,6 +263,34 @@
                     });
                 }
 
+                // What the server finds at each saved address, so a typo or a blocked network shows.
+                function loadAddresses(page, config) {
+                    const results = page.querySelector('#ChromecastAddressResults');
+                    results.textContent = '';
+                    if (!(config.ManualAddresses || []).length) {
+                        return Promise.resolve();
+                    }
+
+                    results.textContent = 'Checking the addresses...';
+                    return ApiClient.getJSON(ApiClient.getUrl('Chromecast/Addresses')).then(function (addresses) {
+                        results.textContent = '';
+                        addresses.forEach(function (address) {
+                            const text = {
+                                Found: 'found ' + address.Name,
+                                Unidentified: 'something answers here, but it hasn\'t given its name yet. Refresh the list in a minute.',
+                                Unreachable: 'no Chromecast answers here. Check that it is switched on, and that the server can reach this address.',
+                                Invalid: 'this is not an IP address or host name.'
+                            }[address.State];
+                            const line = el('div', null, 'font-size:.9em;');
+                            line.appendChild(el('span', '\u25CF ', 'color:' + (address.State === 'Found' ? '#4caf50' : '#e6a23c') + ';'));
+                            line.appendChild(el('span', address.Address + ': ' + text));
+                            results.appendChild(line);
+                        });
+                    }, function () {
+                        results.textContent = 'Could not check the addresses.';
+                    });
+                }
+
                 function renderCastAsUsers(page, config) {
                     const list = page.querySelector('#ChromecastCastAsUsers');
                     const chosen = config.CastAsUserIds || [];
@@ -360,6 +395,7 @@
                         page.querySelector('#DiscoveryIntervalSeconds').value = config.DiscoveryIntervalSeconds;
                         page.querySelector('#DeviceStaleAfterSeconds').value = config.DeviceStaleAfterSeconds;
                         page.querySelector('#DeviceNamePrefix').value = config.DeviceNamePrefix;
+                        page.querySelector('#ManualAddresses').value = (config.ManualAddresses || []).join('\n');
                         page.querySelector('#UseUnstableReceiver').checked = config.UseUnstableReceiver;
                         page.querySelector('#OpenReceiverOnConnect').checked = config.OpenReceiverOnConnect;
                         page.querySelector('#IdleCloseMinutes').value = config.IdleCloseMinutes;
@@ -371,7 +407,10 @@
                         page.querySelector('#SkipIntros').checked = config.SkipIntros;
                         page.querySelector('#SkipCredits').checked = config.SkipCredits;
                         page.querySelector('#RemoteScreen').value = config.RemoteScreen || 'off';
-                        Promise.all([loadDevices(page, config), renderCastAsUsers(page, config), renderReadyLibraries(page, config)]).then(function () {
+                        // The list last: a new address was just looked up then, so it is in there.
+                        Promise.all([loadAddresses(page, config).then(function () {
+                            return loadDevices(page, config);
+                        }), renderCastAsUsers(page, config), renderReadyLibraries(page, config)]).then(function () {
                             Dashboard.hideLoadingMsg();
                         });
                     });
@@ -383,6 +422,7 @@
                         config.DiscoveryIntervalSeconds = Number(page.querySelector('#DiscoveryIntervalSeconds').value);
                         config.DeviceStaleAfterSeconds = Number(page.querySelector('#DeviceStaleAfterSeconds').value);
                         config.DeviceNamePrefix = page.querySelector('#DeviceNamePrefix').value;
+                        config.ManualAddresses = page.querySelector('#ManualAddresses').value.split(/[\s,;]+/).filter(Boolean);
                         config.UseUnstableReceiver = page.querySelector('#UseUnstableReceiver').checked;
                         config.OpenReceiverOnConnect = page.querySelector('#OpenReceiverOnConnect').checked;
                         config.IdleCloseMinutes = Math.max(5, Number(page.querySelector('#IdleCloseMinutes').value) || 15);
