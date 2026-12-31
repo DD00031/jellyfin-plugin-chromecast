@@ -11,7 +11,7 @@ devices (such as the Chromecast 3rd gen). This plugin runs on your Jellyfin serv
 Chromecasts on your network and adds them to the cast menu every Jellyfin app already has. Pick one,
 press Play, and it plays on the TV.
 
-> **Status: early public test release (0.1.10.1).** It works day to day on real Chromecast
+> **Status: early public test release (0.1.10.2).** It works day to day on real Chromecast
 > hardware with the iOS, macOS and web apps, but it is young. Please
 > [open an issue](https://github.com/DD00031/jellyfin-plugin-chromecast/issues) if something
 > doesn't work.
